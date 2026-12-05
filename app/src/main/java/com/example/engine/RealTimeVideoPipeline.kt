@@ -215,7 +215,7 @@ class RealTimeVideoPipeline(
             val chunk = audioExtractor.extractWindow16kMono(
                 mediaUriString = video.uriString,
                 startMs = startMs,
-                durationMs = (endMs - startMs).coerceAtLeast(1000L)
+                durationMs = ((endMs - startMs) + 350L).coerceAtLeast(1000L)
             )
 
             if (chunk.extractionFailed) {

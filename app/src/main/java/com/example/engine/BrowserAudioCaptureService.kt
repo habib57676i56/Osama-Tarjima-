@@ -177,7 +177,7 @@ object BrowserAudioCaptureBus {
                 sumSq += f * f
             }
             val frameRms = sqrt(sumSq / read).toFloat()
-            if (frameRms >= 0.0045f) {
+            if (frameRms >= 0.0032f) {
                 speechFrameCount++
                 trailingSilenceFrames = 0
             } else {
@@ -190,7 +190,7 @@ object BrowserAudioCaptureBus {
 
             if (buffer.size >= maxSamples || hitNaturalPause) {
                 if (speechFrameCount >= 2) {
-                    emitChunk(buffer.toFloatArray())
+                    emitChunk(AudioExtractorEngine.normalizeSpeechAudio(buffer.toFloatArray()))
                 }
                 buffer.clear()
                 speechFrameCount = 0

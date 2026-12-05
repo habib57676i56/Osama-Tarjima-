@@ -43,6 +43,11 @@ class PreferencesRepository(private val context: Context) {
         val SUB_TOP = booleanPreferencesKey("sub_top")
         val SUB_BILINGUAL = booleanPreferencesKey("sub_bilingual")
         val SUB_BOLD_SHADOW = booleanPreferencesKey("sub_bold_shadow")
+        val SUB_ENABLED = booleanPreferencesKey("sub_enabled")
+        val SUB_MAX_LINES = intPreferencesKey("sub_max_lines")
+        val SUB_LINE_SPACING = floatPreferencesKey("sub_line_spacing")
+        val SUB_MAX_WIDTH = floatPreferencesKey("sub_max_width")
+        val SUB_VERTICAL_OFFSET = intPreferencesKey("sub_vertical_offset")
     }
 
     val preferences: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
@@ -67,7 +72,12 @@ class PreferencesRepository(private val context: Context) {
                 backgroundAlpha = prefs[Keys.SUB_BG_ALPHA] ?: defaultStyle.backgroundAlpha,
                 positionTop = prefs[Keys.SUB_TOP] ?: defaultStyle.positionTop,
                 showBilingual = prefs[Keys.SUB_BILINGUAL] ?: defaultStyle.showBilingual,
-                boldShadow = prefs[Keys.SUB_BOLD_SHADOW] ?: defaultStyle.boldShadow
+                boldShadow = prefs[Keys.SUB_BOLD_SHADOW] ?: defaultStyle.boldShadow,
+                enabled = prefs[Keys.SUB_ENABLED] ?: defaultStyle.enabled,
+                maxLines = (prefs[Keys.SUB_MAX_LINES] ?: defaultStyle.maxLines).coerceIn(1, 5),
+                lineSpacingMultiplier = (prefs[Keys.SUB_LINE_SPACING] ?: defaultStyle.lineSpacingMultiplier).coerceIn(1.0f, 1.6f),
+                maxWidthFraction = (prefs[Keys.SUB_MAX_WIDTH] ?: defaultStyle.maxWidthFraction).coerceIn(0.65f, 1.0f),
+                verticalOffsetDp = (prefs[Keys.SUB_VERTICAL_OFFSET] ?: defaultStyle.verticalOffsetDp).coerceIn(-60, 120)
             )
         )
     }
@@ -93,6 +103,11 @@ class PreferencesRepository(private val context: Context) {
         it[Keys.SUB_TOP] = style.positionTop
         it[Keys.SUB_BILINGUAL] = style.showBilingual
         it[Keys.SUB_BOLD_SHADOW] = style.boldShadow
+        it[Keys.SUB_ENABLED] = style.enabled
+        it[Keys.SUB_MAX_LINES] = style.maxLines.coerceIn(1, 5)
+        it[Keys.SUB_LINE_SPACING] = style.lineSpacingMultiplier.coerceIn(1.0f, 1.6f)
+        it[Keys.SUB_MAX_WIDTH] = style.maxWidthFraction.coerceIn(0.65f, 1.0f)
+        it[Keys.SUB_VERTICAL_OFFSET] = style.verticalOffsetDp.coerceIn(-60, 120)
     }
 
     private suspend fun edit(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {

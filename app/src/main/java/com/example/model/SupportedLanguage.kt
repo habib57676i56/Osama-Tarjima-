@@ -75,7 +75,9 @@ enum class WhisperTier(
 ) {
     TINY("whisper-tiny", 78, 2),
     BASE("whisper-base", 148, 3),
-    SMALL("whisper-small", 295, 6);
+    SMALL("whisper-small", 295, 6),
+    TURBO("whisper-turbo", 538, 4),
+    LARGE_V3("whisper-large-v3", 1019, 6);
 
     companion object {
         fun fromId(id: String?): WhisperTier =

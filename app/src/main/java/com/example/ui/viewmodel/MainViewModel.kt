@@ -532,6 +532,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             downloadManager.downloadModel(spec, preferences.value.wifiOnlyDownloads)
             _storageUsedBytes.value = downloadManager.getInstalledStorageBytes()
+            val tier = spec.whisperTier
+            if (tier != null && downloadManager.isArchiveModelInstalled(spec)) {
+                preferencesRepo.setWhisperTier(tier)
+            }
         }
     }
 

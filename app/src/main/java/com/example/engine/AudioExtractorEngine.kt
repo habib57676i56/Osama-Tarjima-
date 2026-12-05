@@ -36,7 +36,7 @@ data class ExtractedAudioChunk(
     val rmsEnergy: Float = 0f,
     val extractionFailed: Boolean = false
 ) {
-    val isSilent: Boolean get() = !extractionFailed && (samples.isEmpty() || rmsEnergy < 0.0035f)
+    val isSilent: Boolean get() = !extractionFailed && (samples.isEmpty() || rmsEnergy < 0.0022f)
 }
 
 class AudioExtractorEngine(private val context: Context) {
@@ -67,21 +67,25 @@ class AudioExtractorEngine(private val context: Context) {
         try {
             val ffmpegSuccess = extractWithFfmpeg(mediaUriString, startMs, durationMs, outWav)
             if (ffmpegSuccess && outWav.exists() && outWav.length() > 44) {
-                val samples = readWavToFloatArray(outWav)
+                val rawSamples = readWavToFloatArray(outWav)
+                val rms = computeRms(rawSamples)
+                val conditioned = if (rms >= 0.0022f) normalizeSpeechAudio(rawSamples) else rawSamples
                 return@withContext ExtractedAudioChunk(
-                    samples = samples,
+                    samples = conditioned,
                     sampleRate = 16000,
-                    rmsEnergy = computeRms(samples),
+                    rmsEnergy = rms,
                     extractionFailed = false
                 )
             }
 
             // Fallback to native Android MediaExtractor + MediaCodec for local MP4/M4A/content URIs
-            val fallbackSamples = extractWithMediaCodecLocal(uri, startMs, durationMs)
+            val fallbackRaw = extractWithMediaCodecLocal(uri, startMs, durationMs)
+            val rms = computeRms(fallbackRaw)
+            val conditioned = if (rms >= 0.0022f) normalizeSpeechAudio(fallbackRaw) else fallbackRaw
             ExtractedAudioChunk(
-                samples = fallbackSamples,
+                samples = conditioned,
                 sampleRate = 16000,
-                rmsEnergy = computeRms(fallbackSamples),
+                rmsEnergy = rms,
                 extractionFailed = false
             )
         } catch (e: Exception) {
@@ -104,26 +108,44 @@ class AudioExtractorEngine(private val context: Context) {
             if (StreamHeaderStore.isHlsUrl(mediaUrl)) {
                 val hlsOk = extractFromHls(mediaUrl, headers, startMs, durationMs, outWav)
                 if (hlsOk && outWav.exists() && outWav.length() > 44) {
-                    val samples = readWavToFloatArray(outWav)
-                    if (samples.isNotEmpty()) {
-                        return ExtractedAudioChunk(samples, 16000, computeRms(samples), extractionFailed = false)
+                    val raw = readWavToFloatArray(outWav)
+                    if (raw.isNotEmpty()) {
+                        val rms = computeRms(raw)
+                        return ExtractedAudioChunk(
+                            samples = if (rms >= 0.0022f) normalizeSpeechAudio(raw) else raw,
+                            sampleRate = 16000,
+                            rmsEnergy = rms,
+                            extractionFailed = false
+                        )
                     }
                 }
             }
 
             // 2. Native Android MediaExtractor over HTTPS/HTTP (supports TLS, Range seek, redirects, headers)
-            val codecSamples = extractWithMediaCodecRemote(mediaUrl, headers, startMs, durationMs)
-            if (codecSamples.isNotEmpty()) {
-                return ExtractedAudioChunk(codecSamples, 16000, computeRms(codecSamples), extractionFailed = false)
+            val codecRaw = extractWithMediaCodecRemote(mediaUrl, headers, startMs, durationMs)
+            if (codecRaw.isNotEmpty()) {
+                val rms = computeRms(codecRaw)
+                return ExtractedAudioChunk(
+                    samples = if (rms >= 0.0022f) normalizeSpeechAudio(codecRaw) else codecRaw,
+                    sampleRate = 16000,
+                    rmsEnergy = rms,
+                    extractionFailed = false
+                )
             }
 
             // 3. Check if non-.m3u8 URL actually returned an HLS playlist
             if (!StreamHeaderStore.isHlsUrl(mediaUrl) && looksLikeHlsResponse(mediaUrl, headers)) {
                 val hlsOk = extractFromHls(mediaUrl, headers, startMs, durationMs, outWav)
                 if (hlsOk && outWav.exists() && outWav.length() > 44) {
-                    val samples = readWavToFloatArray(outWav)
-                    if (samples.isNotEmpty()) {
-                        return ExtractedAudioChunk(samples, 16000, computeRms(samples), extractionFailed = false)
+                    val raw = readWavToFloatArray(outWav)
+                    if (raw.isNotEmpty()) {
+                        val rms = computeRms(raw)
+                        return ExtractedAudioChunk(
+                            samples = if (rms >= 0.0022f) normalizeSpeechAudio(raw) else raw,
+                            sampleRate = 16000,
+                            rmsEnergy = rms,
+                            extractionFailed = false
+                        )
                     }
                 }
             }
@@ -131,9 +153,15 @@ class AudioExtractorEngine(private val context: Context) {
             // 4. Local OkHttp HTTP-to-HTTPS loopback proxy + FFmpegKit (handles MKV/WebM/Opus/AC3 over HTTPS)
             val proxyOk = extractWithLoopbackProxyAndFfmpeg(mediaUrl, headers, startMs, durationMs, outWav)
             if (proxyOk && outWav.exists() && outWav.length() > 44) {
-                val samples = readWavToFloatArray(outWav)
-                if (samples.isNotEmpty()) {
-                    return ExtractedAudioChunk(samples, 16000, computeRms(samples), extractionFailed = false)
+                val raw = readWavToFloatArray(outWav)
+                if (raw.isNotEmpty()) {
+                    val rms = computeRms(raw)
+                    return ExtractedAudioChunk(
+                        samples = if (rms >= 0.0022f) normalizeSpeechAudio(raw) else raw,
+                        sampleRate = 16000,
+                        rmsEnergy = rms,
+                        extractionFailed = false
+                    )
                 }
             }
 
@@ -648,12 +676,45 @@ class AudioExtractorEngine(private val context: Context) {
         }
     }
 
-    private fun computeRms(samples: FloatArray): Float {
-        if (samples.isEmpty()) return 0f
-        var sumSq = 0.0
-        for (s in samples) {
-            sumSq += s * s
+    companion object {
+        fun computeRms(samples: FloatArray): Float {
+            if (samples.isEmpty()) return 0f
+            var sumSq = 0.0
+            for (s in samples) {
+                sumSq += s * s
+            }
+            return sqrt(sumSq / samples.size).toFloat()
         }
-        return sqrt(sumSq / samples.size).toFloat()
+
+        /**
+         * Removes DC offset and applies gentle automatic gain control (AGC) so quiet
+         * movie/browser dialogue reaches an optimal level for Whisper without clipping.
+         */
+        fun normalizeSpeechAudio(samples: FloatArray): FloatArray {
+            if (samples.isEmpty()) return samples
+            var sum = 0.0
+            for (s in samples) sum += s
+            val mean = (sum / samples.size).toFloat()
+
+            var sumSq = 0.0
+            var peak = 0f
+            for (i in samples.indices) {
+                val centered = samples[i] - mean
+                val absVal = kotlin.math.abs(centered)
+                if (absVal > peak) peak = absVal
+                sumSq += centered * centered
+            }
+            val rms = sqrt(sumSq / samples.size).toFloat()
+            if (rms < 1e-5f || peak < 1e-5f) return samples
+
+            val desiredRms = 0.10f
+            val targetGain = (desiredRms / rms).coerceIn(1.0f, 5.5f)
+            val safePeakGain = if (peak * targetGain > 0.94f) 0.94f / peak else targetGain
+            val gain = maxOf(1.0f, safePeakGain)
+
+            return FloatArray(samples.size) { i ->
+                ((samples[i] - mean) * gain).coerceIn(-0.96f, 0.96f)
+            }
+        }
     }
 }

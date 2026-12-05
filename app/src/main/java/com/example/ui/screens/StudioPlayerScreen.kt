@@ -26,8 +26,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -202,6 +204,11 @@ fun StudioPlayerScreen(
                 subtitleStyle = preferences.subtitleStyle,
                 isFullscreen = true,
                 onToggleFullscreen = { isFullscreen = false },
+                onToggleSubtitles = {
+                    onSubtitleStyleChange(
+                        preferences.subtitleStyle.copy(enabled = !preferences.subtitleStyle.enabled)
+                    )
+                },
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -219,6 +226,11 @@ fun StudioPlayerScreen(
                     subtitleStyle = preferences.subtitleStyle,
                     isFullscreen = false,
                     onToggleFullscreen = { isFullscreen = true },
+                    onToggleSubtitles = {
+                        onSubtitleStyleChange(
+                            preferences.subtitleStyle.copy(enabled = !preferences.subtitleStyle.enabled)
+                        )
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(16f / 9f)
@@ -645,6 +657,7 @@ private fun VideoSurfaceWithSubtitles(
     subtitleStyle: SubtitleStyle,
     isFullscreen: Boolean,
     onToggleFullscreen: () -> Unit,
+    onToggleSubtitles: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Box(modifier = modifier) {
@@ -668,36 +681,66 @@ private fun VideoSurfaceWithSubtitles(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Fullscreen toggle button in top corner
-        IconButton(
-            onClick = onToggleFullscreen,
+        // Quick Show/Hide Subtitles + Fullscreen controls
+        Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(8.dp)
-                .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.55f))
-                .testTag("toggle_fullscreen_button")
+                .padding(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(
-                imageVector = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                contentDescription = "Fullscreen",
-                tint = Color.White
-            )
+            IconButton(
+                onClick = onToggleSubtitles,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .testTag("toggle_subtitles_overlay_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.ClosedCaption,
+                    contentDescription = "Toggle subtitles",
+                    tint = if (subtitleStyle.enabled) Color.White else Color.White.copy(alpha = 0.42f)
+                )
+            }
+            IconButton(
+                onClick = onToggleFullscreen,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .testTag("toggle_fullscreen_button")
+            ) {
+                Icon(
+                    imageVector = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                    contentDescription = "Fullscreen",
+                    tint = Color.White
+                )
+            }
         }
 
         // Synchronized Subtitle Overlay
-        if (activeSegment != null && activeSegment.translatedText.isNotBlank()) {
+        if (subtitleStyle.enabled && activeSegment != null && activeSegment.translatedText.isNotBlank()) {
             val align = if (subtitleStyle.positionTop) Alignment.TopCenter else Alignment.BottomCenter
-            val padBottom = if (subtitleStyle.positionTop) 16.dp else 46.dp
-            val padTop = if (subtitleStyle.positionTop) 46.dp else 16.dp
+            val padBottom = if (subtitleStyle.positionTop) {
+                16.dp
+            } else {
+                (46 + subtitleStyle.verticalOffsetDp).coerceIn(4, 180).dp
+            }
+            val padTop = if (subtitleStyle.positionTop) {
+                (46 + subtitleStyle.verticalOffsetDp).coerceIn(4, 180).dp
+            } else {
+                16.dp
+            }
             val bgColor = Color(subtitleStyle.backgroundColorArgb).copy(alpha = subtitleStyle.backgroundAlpha)
             val txtColor = Color(subtitleStyle.textColorArgb)
+            val maxLines = subtitleStyle.maxLines.coerceIn(1, 5)
+            val widthFrac = subtitleStyle.maxWidthFraction.coerceIn(0.65f, 1.0f)
+            val lineHeightSp = (subtitleStyle.fontSizeSp * subtitleStyle.lineSpacingMultiplier.coerceIn(1.0f, 1.6f)).sp
 
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                     .align(align)
-                    .padding(start = 16.dp, end = 16.dp, top = padTop, bottom = padBottom)
+                    .fillMaxWidth(widthFrac)
+                    .padding(start = 12.dp, end = 12.dp, top = padTop, bottom = padBottom)
                     .clip(RoundedCornerShape(10.dp))
                     .background(bgColor)
                     .padding(horizontal = 14.dp, vertical = 8.dp)
@@ -710,6 +753,9 @@ private fun VideoSurfaceWithSubtitles(
                         text = activeSegment.translatedText,
                         color = txtColor,
                         fontSize = subtitleStyle.fontSizeSp.sp,
+                        lineHeight = lineHeightSp,
+                        maxLines = maxLines,
+                        overflow = TextOverflow.Ellipsis,
                         fontWeight = if (subtitleStyle.boldShadow) FontWeight.Bold else FontWeight.Normal,
                         textAlign = TextAlign.Center,
                         style = MaterialTheme.typography.bodyLarge.copy(
@@ -735,6 +781,8 @@ private fun VideoSurfaceWithSubtitles(
                             text = activeSegment.originalText,
                             color = txtColor.copy(alpha = 0.8f),
                             fontSize = (subtitleStyle.fontSizeSp * 0.78f).sp,
+                            maxLines = maxLines.coerceAtMost(3),
+                            overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center
                         )
                     }
@@ -753,15 +801,21 @@ fun SubtitleCustomizerSheet(
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
-        SubtitleStyleControls(
-            style = style,
-            strings = strings,
-            onStyleChange = onStyleChange,
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 12.dp)
-        )
-        Spacer(Modifier.height(24.dp))
+                .verticalScroll(rememberScrollState())
+        ) {
+            SubtitleStyleControls(
+                style = style,
+                strings = strings,
+                onStyleChange = onStyleChange,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+            )
+            Spacer(Modifier.height(24.dp))
+        }
     }
 }
 
@@ -773,12 +827,61 @@ fun SubtitleStyleControls(
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(strings.subEnabledToggle, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            Switch(
+                checked = style.enabled,
+                onCheckedChange = { onStyleChange(style.copy(enabled = it)) },
+                modifier = Modifier.testTag("subtitle_enabled_switch")
+            )
+        }
+
         Text("${strings.subFontSize}: ${style.fontSizeSp.toInt()} sp", style = MaterialTheme.typography.bodyMedium)
         Slider(
             value = style.fontSizeSp,
             onValueChange = { onStyleChange(style.copy(fontSizeSp = it)) },
             valueRange = 14f..32f,
             modifier = Modifier.testTag("subtitle_font_size_slider")
+        )
+
+        Text("${strings.subMaxLines}: ${style.maxLines}", style = MaterialTheme.typography.bodyMedium)
+        Slider(
+            value = style.maxLines.toFloat(),
+            onValueChange = { onStyleChange(style.copy(maxLines = it.toInt().coerceIn(1, 5))) },
+            valueRange = 1f..5f,
+            steps = 3,
+            modifier = Modifier.testTag("subtitle_max_lines_slider")
+        )
+
+        Text(
+            text = "${strings.subLineSpacing}: ${String.format("%.2fx", style.lineSpacingMultiplier)}",
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Slider(
+            value = style.lineSpacingMultiplier,
+            onValueChange = { onStyleChange(style.copy(lineSpacingMultiplier = it)) },
+            valueRange = 1.0f..1.6f,
+            modifier = Modifier.testTag("subtitle_line_spacing_slider")
+        )
+
+        Text("${strings.subMaxWidth}: ${(style.maxWidthFraction * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium)
+        Slider(
+            value = style.maxWidthFraction,
+            onValueChange = { onStyleChange(style.copy(maxWidthFraction = it)) },
+            valueRange = 0.65f..1.0f,
+            modifier = Modifier.testTag("subtitle_max_width_slider")
+        )
+
+        Text("${strings.subVerticalOffset}: ${style.verticalOffsetDp} dp", style = MaterialTheme.typography.bodyMedium)
+        Slider(
+            value = style.verticalOffsetDp.toFloat(),
+            onValueChange = { onStyleChange(style.copy(verticalOffsetDp = it.toInt().coerceIn(-40, 90))) },
+            valueRange = -40f..90f,
+            modifier = Modifier.testTag("subtitle_vertical_offset_slider")
         )
 
         Text("${strings.subBgOpacity}: ${(style.backgroundAlpha * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium)
@@ -798,7 +901,6 @@ fun SubtitleStyleControls(
                 Color(0xFFA7F3D0)  // Mint
             )
             colors.forEach { c ->
-                val argb = c.value.toInt() // Note: let's convert cleanly via toArgb-compatible Int
                 val colorInt = android.graphics.Color.argb(
                     (c.alpha * 255).toInt(),
                     (c.red * 255).toInt(),

@@ -12,7 +12,12 @@ data class SubtitleStyle(
     val backgroundAlpha: Float = 0.72f,
     val positionTop: Boolean = false,
     val showBilingual: Boolean = true,
-    val boldShadow: Boolean = true
+    val boldShadow: Boolean = true,
+    val enabled: Boolean = true,
+    val maxLines: Int = 3,
+    val lineSpacingMultiplier: Float = 1.2f,
+    val maxWidthFraction: Float = 0.92f,
+    val verticalOffsetDp: Int = 0
 )
 
 enum class EnginePhase {

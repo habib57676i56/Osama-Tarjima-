@@ -33,7 +33,7 @@ class WhisperAsrEngine(
         if (preferred != null && downloadManager.isArchiveModelInstalled(preferred)) {
             return preferred
         }
-        return ModelCatalog.whisperModels.firstOrNull { downloadManager.isArchiveModelInstalled(it) }
+        return ModelCatalog.whisperModels.asReversed().firstOrNull { downloadManager.isArchiveModelInstalled(it) }
     }
 
     suspend fun transcribe(
@@ -83,14 +83,14 @@ class WhisperAsrEngine(
         val tokensFile = downloadManager.resolveFileInModel(spec, spec.requiredFiles[2])
             ?: throw IllegalStateException("Whisper tokens missing for ${spec.id}")
 
-        val cores = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+        val cores = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
 
         val whisperConfig = OfflineWhisperModelConfig(
             encoder = encoderFile.absolutePath,
             decoder = decoderFile.absolutePath,
             language = langCode,
             task = "transcribe",
-            tailPaddings = 800
+            tailPaddings = 1000
         )
 
         val modelConfig = OfflineModelConfig(
@@ -112,14 +112,53 @@ class WhisperAsrEngine(
         loadedLangCode = langCode
     }
 
-    private fun cleanWhisperArtifacts(text: String): String {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return ""
-        val lower = trimmed.lowercase()
-        if (lower == "[blank_audio]" || lower == "(music)" || lower == "[music]" || lower == "...") {
-            return ""
+    internal fun cleanWhisperArtifacts(text: String): String {
+        return cleanTranscriptionArtifacts(text)
+    }
+
+    companion object {
+        private val BRACKETED_TAG_REGEX = Regex("""(\[[^\]]{1,40}\]|\([^)]{1,40}\)|♪[^♪]*♪)""")
+        private val HALLUCINATION_PHRASES = listOf(
+            "subtitles by",
+            "amara.org",
+            "thanks for watching",
+            "thank you for watching",
+            "subscribe to",
+            "اشتركوا في القناة",
+            "اشترك في القناة",
+            "شكراً للمشاهدة",
+            "ترجمة نانسي",
+            "редактор субтитров",
+            "подписывайтесь на канал"
+        )
+
+        fun cleanTranscriptionArtifacts(text: String): String {
+            var cleaned = text.replace(BRACKETED_TAG_REGEX, " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+            if (cleaned.isEmpty() || cleaned == "..." || cleaned == "…" || cleaned == ".") return ""
+            val lower = cleaned.lowercase()
+            if (HALLUCINATION_PHRASES.any { lower.contains(it) }) {
+                return ""
+            }
+            // Collapse runaway Whisper loops (same word repeated 4+ times consecutively)
+            val words = cleaned.split(' ')
+            if (words.size >= 4) {
+                val deduped = ArrayList<String>(words.size)
+                var repeatCount = 1
+                for (i in words.indices) {
+                    if (i > 0 && words[i].equals(words[i - 1], ignoreCase = true)) {
+                        repeatCount++
+                        if (repeatCount <= 2) deduped.add(words[i])
+                    } else {
+                        repeatCount = 1
+                        deduped.add(words[i])
+                    }
+                }
+                cleaned = deduped.joinToString(" ").trim()
+            }
+            return cleaned
         }
-        return trimmed
     }
 
     suspend fun release() {

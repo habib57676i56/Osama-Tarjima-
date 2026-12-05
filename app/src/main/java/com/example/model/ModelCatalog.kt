@@ -100,21 +100,83 @@ object ModelCatalog {
         AiModelSpec(
             id = WhisperTier.SMALL.id,
             category = ModelCategory.ASR_WHISPER,
-            titleAr = "Whisper Small (دقة فائقة)",
+            titleAr = "Whisper Small (دقة عالية)",
             titleEn = "Whisper Small (High Accuracy)",
             titleRu = "Whisper Small (Высокая точность)",
-            subtitleAr = "أفضل دقة للكلام السريع واللهجات • يتطلب 6 جيجابايت رام",
-            subtitleEn = "Highest offline accuracy for fast speech • 6GB+ RAM",
-            subtitleRu = "Максимальная точность • Рекомендуется ОЗУ 6+ ГБ",
+            subtitleAr = "دقة جيدة جداً للكلام السريع واللهجات • 295 MB",
+            subtitleEn = "High offline accuracy for fast speech • 295 MB",
+            subtitleRu = "Высокая точность речи • 295 МБ",
             downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-small.tar.bz2",
             approxSizeMb = 295,
             whisperTier = WhisperTier.SMALL,
             archiveSubDir = "sherpa-onnx-whisper-small",
             requiredFiles = listOf("small-encoder.int8.onnx", "small-decoder.int8.onnx", "small-tokens.txt")
+        ),
+        AiModelSpec(
+            id = WhisperTier.TURBO.id,
+            category = ModelCategory.ASR_WHISPER,
+            titleAr = "Whisper Large-v3-Turbo (دقة ممتازة وسريع)",
+            titleEn = "Whisper Large-v3-Turbo (Pro Accuracy + Fast)",
+            titleRu = "Whisper Large-v3-Turbo (Макс. точность + Быстрый)",
+            subtitleAr = "أفضل توازن لأقصى دقة في العربية والإنجليزية والروسية والشتائم • 538 MB",
+            subtitleEn = "Top speed/accuracy balance for AR/EN/RU, slang & fast movies • 538 MB",
+            subtitleRu = "Лучший баланс скорости и максимальной точности AR/EN/RU • 538 МБ",
+            downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-turbo.tar.bz2",
+            approxSizeMb = 538,
+            whisperTier = WhisperTier.TURBO,
+            archiveSubDir = "sherpa-onnx-whisper-turbo",
+            requiredFiles = listOf("turbo-encoder.int8.onnx", "turbo-decoder.int8.onnx", "turbo-tokens.txt")
+        ),
+        AiModelSpec(
+            id = WhisperTier.LARGE_V3.id,
+            category = ModelCategory.ASR_WHISPER,
+            titleAr = "Whisper Large-v3 (أقصى دقة احترافية)",
+            titleEn = "Whisper Large-v3 (Maximum Offline Accuracy)",
+            titleRu = "Whisper Large-v3 (Абсолютный максимум точности)",
+            subtitleAr = "أقوى نموذج محلي للتعرف على الكلمات الدقيقة واللهجات الصعبة • يتطلب 6+ جيجابايت رام",
+            subtitleEn = "Strongest offline Whisper model for toughest accents & dialogue • 6GB+ RAM",
+            subtitleRu = "Самая мощная локальная модель Whisper • Рекомендуется ОЗУ 6+ ГБ",
+            downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-large-v3.tar.bz2",
+            approxSizeMb = 1019,
+            whisperTier = WhisperTier.LARGE_V3,
+            archiveSubDir = "sherpa-onnx-whisper-large-v3",
+            requiredFiles = listOf("large-v3-encoder.int8.onnx", "large-v3-decoder.int8.onnx", "large-v3-tokens.txt")
         )
     )
 
     val piperVoiceModels: List<AiModelSpec> = listOf(
+        AiModelSpec(
+            id = "piper-ar-female",
+            category = ModelCategory.TTS_PIPER,
+            titleAr = "صوت عربي HD — SA_dii (أنثى طبيعي)",
+            titleEn = "Arabic Neural HD — SA_dii (Female)",
+            titleRu = "Арабский голос HD — SA_dii (Жен.)",
+            subtitleAr = "صوت نسائي عربي طبيعي عالي الوضوح Piper VITS HD",
+            subtitleEn = "High-definition Arabic female neural voice (Piper VITS)",
+            subtitleRu = "Нейронный арабский женский голос HD (Piper VITS)",
+            downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ar_JO-SA_dii-high.tar.bz2",
+            approxSizeMb = 64,
+            language = TargetLanguage.ARABIC,
+            voiceGender = VoiceGender.FEMALE,
+            archiveSubDir = "vits-piper-ar_JO-SA_dii-high",
+            requiredFiles = listOf("ar_JO-SA_dii-high.onnx", "tokens.txt")
+        ),
+        AiModelSpec(
+            id = "piper-ar-male-hd",
+            category = ModelCategory.TTS_PIPER,
+            titleAr = "صوت عربي HD — Miro (ذكر عالي الوضوح)",
+            titleEn = "Arabic Neural HD — Miro (Male)",
+            titleRu = "Арабский голос HD — Miro (Муж.)",
+            subtitleAr = "أقوى صوت عربي ذكوري طبيعي Piper VITS High Quality",
+            subtitleEn = "High-definition Arabic male neural voice (Piper VITS)",
+            subtitleRu = "Нейронный арабский мужской голос HD (Piper VITS)",
+            downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ar_JO-SA_miro_V2-high.tar.bz2",
+            approxSizeMb = 64,
+            language = TargetLanguage.ARABIC,
+            voiceGender = VoiceGender.MALE,
+            archiveSubDir = "vits-piper-ar_JO-SA_miro_V2-high",
+            requiredFiles = listOf("ar_JO-SA_miro_V2-high.onnx", "tokens.txt")
+        ),
         AiModelSpec(
             id = "piper-ar-male",
             category = ModelCategory.TTS_PIPER,
@@ -130,6 +192,38 @@ object ModelCatalog {
             voiceGender = VoiceGender.MALE,
             archiveSubDir = "vits-piper-ar_JO-kareem-medium",
             requiredFiles = listOf("ar_JO-kareem-medium.onnx", "tokens.txt")
+        ),
+        AiModelSpec(
+            id = "piper-en-female-hd",
+            category = ModelCategory.TTS_PIPER,
+            titleAr = "صوت إنجليزي HD — Lessac (أنثى فائق الوضوح)",
+            titleEn = "English Neural HD — Lessac (Female)",
+            titleRu = "Английский голос HD — Lessac (Жен.)",
+            subtitleAr = "أعلى جودة صوت أنثوي إنجليزي طبيعي Piper VITS High",
+            subtitleEn = "Studio high-definition English female neural voice",
+            subtitleRu = "Английский женский голос высокого качества HD",
+            downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-lessac-high.tar.bz2",
+            approxSizeMb = 110,
+            language = TargetLanguage.ENGLISH,
+            voiceGender = VoiceGender.FEMALE,
+            archiveSubDir = "vits-piper-en_US-lessac-high",
+            requiredFiles = listOf("en_US-lessac-high.onnx", "tokens.txt")
+        ),
+        AiModelSpec(
+            id = "piper-en-male-hd",
+            category = ModelCategory.TTS_PIPER,
+            titleAr = "صوت إنجليزي HD — Ryan (ذكر فائق الوضوح)",
+            titleEn = "English Neural HD — Ryan (Male)",
+            titleRu = "Английский голос HD — Ryan (Муж.)",
+            subtitleAr = "أعلى جودة صوت ذكوري إنجليزي طبيعي Piper VITS High",
+            subtitleEn = "Studio high-definition English male neural voice",
+            subtitleRu = "Английский мужской голос высокого качества HD",
+            downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-ryan-high.tar.bz2",
+            approxSizeMb = 110,
+            language = TargetLanguage.ENGLISH,
+            voiceGender = VoiceGender.MALE,
+            archiveSubDir = "vits-piper-en_US-ryan-high",
+            requiredFiles = listOf("en_US-ryan-high.onnx", "tokens.txt")
         ),
         AiModelSpec(
             id = "piper-en-female",
@@ -244,5 +338,15 @@ object ModelCatalog {
     fun findPiperVoice(language: TargetLanguage, gender: VoiceGender): AiModelSpec? {
         return piperVoiceModels.firstOrNull { it.language == language && it.voiceGender == gender }
             ?: piperVoiceModels.firstOrNull { it.language == language }
+    }
+
+    fun findBestInstalledPiperVoice(
+        language: TargetLanguage,
+        gender: VoiceGender,
+        isInstalled: (AiModelSpec) -> Boolean
+    ): AiModelSpec? {
+        val candidates = piperVoiceModels.filter { it.language == language }
+        return candidates.firstOrNull { it.voiceGender == gender && isInstalled(it) }
+            ?: candidates.firstOrNull { isInstalled(it) }
     }
 }

@@ -247,6 +247,7 @@ fun OsamaTranslateApp(
                                     liveState = browserLiveState,
                                     isWhisperReady = viewModel.isWhisperReady(),
                                     onTargetLanguageChange = viewModel::setTargetLanguage,
+                                    onSubtitleStyleChange = viewModel::setSubtitleStyle,
                                     onToggleBrowserDubbing = viewModel::setBrowserDubbingEnabled,
                                     onStartMicFallback = viewModel::startBrowserMicFallback,
                                     onStopLiveTranslation = viewModel::stopBrowserLiveTranslation,

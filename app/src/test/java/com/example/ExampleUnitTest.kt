@@ -1,13 +1,18 @@
 package com.example
 
 import com.example.data.local.SubtitleSegmentEntity
+import com.example.engine.AudioExtractorEngine
+import com.example.engine.OfflineTranslationEngine
 import com.example.engine.SrtExporter
 import com.example.engine.StreamHeaderStore
+import com.example.engine.WhisperAsrEngine
 import com.example.model.AppUiLanguage
 import com.example.model.ModelCatalog
 import com.example.model.SourceLanguage
+import com.example.model.SubtitleStyle
 import com.example.model.TargetLanguage
 import com.example.model.VoiceGender
+import com.example.model.WhisperTier
 import com.example.ui.strings.stringsFor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -50,13 +55,65 @@ class ExampleUnitTest {
 
     @Test
     fun modelCatalog_hasValidOpenSourceModelsForAllThreeLanguages() {
-        assertTrue(ModelCatalog.whisperModels.size == 3)
-        assertTrue(ModelCatalog.mlKitLanguagePacks.size == 3)
+        assertEquals(5, ModelCatalog.whisperModels.size)
+        assertEquals(5, WhisperTier.entries.size)
+        assertEquals(3, ModelCatalog.mlKitLanguagePacks.size)
+
+        val arFemale = ModelCatalog.findPiperVoice(TargetLanguage.ARABIC, VoiceGender.FEMALE)
+        assertNotNull(arFemale)
+        assertEquals("piper-ar-female", arFemale?.id)
+
         assertNotNull(ModelCatalog.findPiperVoice(TargetLanguage.ARABIC, VoiceGender.MALE))
         assertNotNull(ModelCatalog.findPiperVoice(TargetLanguage.ENGLISH, VoiceGender.FEMALE))
         assertNotNull(ModelCatalog.findPiperVoice(TargetLanguage.ENGLISH, VoiceGender.MALE))
         assertNotNull(ModelCatalog.findPiperVoice(TargetLanguage.RUSSIAN, VoiceGender.FEMALE))
         assertNotNull(ModelCatalog.findPiperVoice(TargetLanguage.RUSSIAN, VoiceGender.MALE))
+
+        val hdPref = ModelCatalog.findBestInstalledPiperVoice(TargetLanguage.ENGLISH, VoiceGender.FEMALE) {
+            it.id == "piper-en-female-hd" || it.id == "piper-en-female"
+        }
+        assertEquals("piper-en-female-hd", hdPref?.id)
+    }
+
+    @Test
+    fun audioNormalization_boostsQuietSpeechWithoutClipping() {
+        val quiet = FloatArray(1600) { i -> if (i % 2 == 0) 0.012f else -0.008f }
+        val normalized = AudioExtractorEngine.normalizeSpeechAudio(quiet)
+        val rmsBefore = AudioExtractorEngine.computeRms(quiet)
+        val rmsAfter = AudioExtractorEngine.computeRms(normalized)
+        assertTrue(rmsAfter > rmsBefore * 2f)
+        assertTrue(normalized.all { it in -0.96f..0.96f })
+    }
+
+    @Test
+    fun whisperCleanupAndTranslationHelpers_preserveAccuracyAndBoundaries() {
+        assertEquals("", WhisperAsrEngine.cleanTranscriptionArtifacts("[BLANK_AUDIO]"))
+        assertEquals("", WhisperAsrEngine.cleanTranscriptionArtifacts("Thanks for watching!"))
+        assertEquals(
+            "wait wait",
+            WhisperAsrEngine.cleanTranscriptionArtifacts("wait wait wait wait wait")
+        )
+        assertEquals("Hello friend", WhisperAsrEngine.cleanTranscriptionArtifacts("Hello [music] friend"))
+
+        assertEquals(TargetLanguage.ARABIC, OfflineTranslationEngine.detectScriptLanguage("أهلاً"))
+        assertEquals(TargetLanguage.RUSSIAN, OfflineTranslationEngine.detectScriptLanguage("да"))
+
+        val terms = listOf("ass" to "حمار", "fuck" to "تباً")
+        val boundaryApplied = OfflineTranslationEngine.applyBoundarySafeGlossary(
+            "In class he said fuck you!",
+            terms
+        )
+        assertEquals("In class he said تباً you!", boundaryApplied)
+    }
+
+    @Test
+    fun subtitleStyle_hasSensibleDefaults() {
+        val style = SubtitleStyle()
+        assertTrue(style.enabled)
+        assertEquals(3, style.maxLines)
+        assertEquals(1.2f, style.lineSpacingMultiplier, 0.01f)
+        assertEquals(0.92f, style.maxWidthFraction, 0.01f)
+        assertEquals(0, style.verticalOffsetDp)
     }
 
     @Test

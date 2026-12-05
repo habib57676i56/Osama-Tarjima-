@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -103,6 +104,7 @@ import androidx.core.content.ContextCompat
 import com.example.engine.BrowserAudioCaptureBus
 import com.example.engine.StreamHeaderStore
 import com.example.model.AppPreferences
+import com.example.model.SubtitleStyle
 import com.example.model.TargetLanguage
 import com.example.ui.strings.UiStrings
 import com.example.ui.viewmodel.BrowserLiveTranslationState
@@ -134,6 +136,7 @@ fun BrowserScreen(
     liveState: BrowserLiveTranslationState,
     isWhisperReady: Boolean,
     onTargetLanguageChange: (TargetLanguage) -> Unit,
+    onSubtitleStyleChange: (SubtitleStyle) -> Unit,
     onToggleBrowserDubbing: (Boolean) -> Unit,
     onStartMicFallback: () -> Unit,
     onStopLiveTranslation: () -> Unit,
@@ -153,6 +156,7 @@ fun BrowserScreen(
     var canGoForward by remember { mutableStateOf(false) }
     var isIncognito by remember { mutableStateOf(false) }
     var showStreamPicker by remember { mutableStateOf(false) }
+    var showSubtitleSheet by remember { mutableStateOf(false) }
 
     val detectedStreams = remember { mutableStateListOf<CapturedVideoStream>() }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -496,6 +500,15 @@ fun BrowserScreen(
                             label = { Text(tgt.code.uppercase(), maxLines = 1) }
                         )
                     }
+
+                    AssistChip(
+                        onClick = { showSubtitleSheet = true },
+                        leadingIcon = {
+                            Icon(Icons.Filled.Subtitles, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = { Text(strings.subtitleStyleBtn, maxLines = 1) },
+                        modifier = Modifier.testTag("browser_subtitle_style_btn")
+                    )
                 }
 
                 if (loadProgress in 1..99) {
@@ -599,6 +612,26 @@ fun BrowserScreen(
                 modifier = Modifier.fillMaxSize()
             )
 
+            // Top Overlay if positionTop == true
+            val subStyle = preferences.subtitleStyle
+            if (subStyle.enabled && subStyle.positionTop && !liveState.whisperMissing &&
+                (liveState.isCapturing || liveState.translatedText.isNotBlank())
+            ) {
+                BrowserSubtitleOverlayBox(
+                    liveState = liveState,
+                    subStyle = subStyle,
+                    strings = strings,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth(subStyle.maxWidthFraction.coerceIn(0.65f, 1.0f))
+                        .padding(
+                            start = 10.dp,
+                            end = 10.dp,
+                            top = (10 + subStyle.verticalOffsetDp).coerceIn(4, 140).dp
+                        )
+                )
+            }
+
             // Bottom Overlay Stack: Live Translated Subtitles + Optional Studio Player Pill
             Column(
                 modifier = Modifier
@@ -623,68 +656,17 @@ fun BrowserScreen(
                             modifier = Modifier.padding(12.dp)
                         )
                     }
-                } else if (liveState.isCapturing || liveState.translatedText.isNotBlank()) {
-                    val subStyle = preferences.subtitleStyle
-                    val bgColor = Color(subStyle.backgroundColorArgb).copy(alpha = subStyle.backgroundAlpha.coerceAtLeast(0.75f))
-                    val txtColor = Color(subStyle.textColorArgb)
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                } else if (subStyle.enabled && !subStyle.positionTop &&
+                    (liveState.isCapturing || liveState.translatedText.isNotBlank())
+                ) {
+                    BrowserSubtitleOverlayBox(
+                        liveState = liveState,
+                        subStyle = subStyle,
+                        strings = strings,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(bgColor)
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
-                            .testTag("browser_live_subtitle_overlay")
-                    ) {
-                        if (liveState.translatedText.isNotBlank()) {
-                            val rtl = liveState.translatedText.any { Character.UnicodeBlock.of(it) == Character.UnicodeBlock.ARABIC }
-                            CompositionLocalProvider(
-                                LocalLayoutDirection provides if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr
-                            ) {
-                                Text(
-                                    text = liveState.translatedText,
-                                    color = txtColor,
-                                    fontSize = subStyle.fontSizeSp.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    textAlign = TextAlign.Center,
-                                    style = MaterialTheme.typography.bodyLarge.copy(
-                                        shadow = Shadow(color = Color.Black, offset = Offset(1.5f, 1.5f), blurRadius = 3f)
-                                    ),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                            if (subStyle.showBilingual &&
-                                liveState.originalText.isNotBlank() &&
-                                liveState.originalText != liveState.translatedText
-                            ) {
-                                Spacer(Modifier.height(3.dp))
-                                Text(
-                                    text = liveState.originalText,
-                                    color = txtColor.copy(alpha = 0.82f),
-                                    fontSize = (subStyle.fontSizeSp * 0.76f).sp,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        } else {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    Icons.Filled.GraphicEq,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = strings.browserLiveListeningHint,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White
-                                )
-                            }
-                        }
-                    }
+                            .fillMaxWidth(subStyle.maxWidthFraction.coerceIn(0.65f, 1.0f))
+                            .padding(bottom = subStyle.verticalOffsetDp.coerceIn(0, 100).dp)
+                    )
                 }
 
                 val nonAdStreams = detectedStreams.filter { !it.isLikelyAd }
@@ -797,6 +779,100 @@ fun BrowserScreen(
                 }
             }
         )
+    }
+
+    if (showSubtitleSheet) {
+        SubtitleCustomizerSheet(
+            style = preferences.subtitleStyle,
+            strings = strings,
+            onStyleChange = onSubtitleStyleChange,
+            onDismiss = { showSubtitleSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun BrowserSubtitleOverlayBox(
+    liveState: BrowserLiveTranslationState,
+    subStyle: SubtitleStyle,
+    strings: UiStrings,
+    modifier: Modifier = Modifier
+) {
+    val bgColor = Color(subStyle.backgroundColorArgb).copy(alpha = subStyle.backgroundAlpha.coerceAtLeast(0.45f))
+    val txtColor = Color(subStyle.textColorArgb)
+    val maxLines = subStyle.maxLines.coerceIn(1, 5)
+    val lineHeightSp = (subStyle.fontSizeSp * subStyle.lineSpacingMultiplier.coerceIn(1.0f, 1.6f)).sp
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(bgColor)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .testTag("browser_live_subtitle_overlay")
+    ) {
+        if (liveState.translatedText.isNotBlank()) {
+            val rtl = liveState.translatedText.any { Character.UnicodeBlock.of(it) == Character.UnicodeBlock.ARABIC }
+            CompositionLocalProvider(
+                LocalLayoutDirection provides if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+            ) {
+                Text(
+                    text = liveState.translatedText,
+                    color = txtColor,
+                    fontSize = subStyle.fontSizeSp.sp,
+                    lineHeight = lineHeightSp,
+                    maxLines = maxLines,
+                    overflow = TextOverflow.Ellipsis,
+                    fontWeight = if (subStyle.boldShadow) FontWeight.Bold else FontWeight.Normal,
+                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        shadow = if (subStyle.boldShadow) {
+                            Shadow(color = Color.Black, offset = Offset(1.5f, 1.5f), blurRadius = 3f)
+                        } else {
+                            null
+                        }
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (subStyle.showBilingual &&
+                liveState.originalText.isNotBlank() &&
+                liveState.originalText != liveState.translatedText
+            ) {
+                Spacer(Modifier.height(3.dp))
+                val origRtl = liveState.originalText.any { Character.UnicodeBlock.of(it) == Character.UnicodeBlock.ARABIC }
+                CompositionLocalProvider(
+                    LocalLayoutDirection provides if (origRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+                ) {
+                    Text(
+                        text = liveState.originalText,
+                        color = txtColor.copy(alpha = 0.82f),
+                        fontSize = (subStyle.fontSizeSp * 0.76f).sp,
+                        maxLines = maxLines.coerceAtMost(3),
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    Icons.Filled.GraphicEq,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = strings.browserLiveListeningHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White
+                )
+            }
+        }
     }
 }
 

@@ -41,9 +41,10 @@ class OfflineDubbingEngine(
     private val systemTtsMutex = Mutex()
 
     fun isPiperInstalled(language: TargetLanguage, gender: VoiceGender): Boolean {
-        val spec = ModelCatalog.findPiperVoice(language, gender) ?: return false
-        return downloadManager.isArchiveModelInstalled(spec) &&
-            downloadManager.resolveEspeakDataDir() != null
+        if (downloadManager.resolveEspeakDataDir() == null) return false
+        return ModelCatalog.findBestInstalledPiperVoice(language, gender) {
+            downloadManager.isArchiveModelInstalled(it)
+        } != null
     }
 
     suspend fun speakDubbed(
@@ -57,14 +58,17 @@ class OfflineDubbingEngine(
         val cleaned = text.trim()
         if (cleaned.isEmpty() || volume <= 0.01f) return
 
-        // Prefer Piper neural voice when downloaded; if Arabic Female is requested, try Android female voice first or Piper Arabic Kareem
-        val spec = ModelCatalog.findPiperVoice(targetLanguage, voiceGender)
-        val canUsePiper = spec != null &&
-            downloadManager.isArchiveModelInstalled(spec) &&
-            downloadManager.resolveEspeakDataDir() != null &&
-            !(targetLanguage == TargetLanguage.ARABIC && voiceGender == VoiceGender.FEMALE && hasSystemFemaleArabicVoice())
+        // Prefer best installed neural Piper VITS voice (including Arabic Female SA_dii-high & HD voices)
+        val espeakReady = downloadManager.resolveEspeakDataDir() != null
+        val spec = if (espeakReady) {
+            ModelCatalog.findBestInstalledPiperVoice(targetLanguage, voiceGender) {
+                downloadManager.isArchiveModelInstalled(it)
+            }
+        } else {
+            null
+        }
 
-        if (canUsePiper && spec != null) {
+        if (spec != null) {
             val played = speakWithPiper(
                 spec = spec,
                 text = cleaned,
@@ -75,7 +79,7 @@ class OfflineDubbingEngine(
             if (played) return
         }
 
-        // Seamless offline fallback to Android system TextToSpeech
+        // Seamless offline fallback to Android system TextToSpeech when neural voice isn't downloaded
         speakWithSystemTts(
             text = cleaned,
             language = targetLanguage,
@@ -208,21 +212,6 @@ class OfflineDubbingEngine(
                 systemTtsReady = (status == TextToSpeech.SUCCESS)
                 if (cont.isActive) cont.resume(systemTtsReady)
             }
-        }
-    }
-
-    private fun hasSystemFemaleArabicVoice(): Boolean {
-        val tts = systemTts ?: return false
-        return try {
-            tts.voices?.any { v ->
-                v.locale.language == "ar" &&
-                    (v.name.contains("female", ignoreCase = true) ||
-                        v.name.contains("-f-", ignoreCase = true) ||
-                        v.name.contains("sara", ignoreCase = true) ||
-                        v.name.contains("salma", ignoreCase = true))
-            } == true
-        } catch (_: Exception) {
-            false
         }
     }
 
