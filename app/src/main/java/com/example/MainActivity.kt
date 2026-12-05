@@ -4,6 +4,11 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -38,6 +43,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -118,6 +126,8 @@ fun OsamaTranslateApp(
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
+    var browserChromeVisible by remember { mutableStateOf(true) }
+    val isOnBrowserRoute = currentDestination?.hasRoute(BrowserRoute::class) == true
 
     val destinations = listOf(
         NavDestinationItem(
@@ -176,7 +186,11 @@ fun OsamaTranslateApp(
                     modifier = Modifier.fillMaxSize(),
                     contentWindowInsets = WindowInsets.safeDrawing,
                     bottomBar = {
-                        if (!useNavRail) {
+                        AnimatedVisibility(
+                            visible = !useNavRail && (!isOnBrowserRoute || browserChromeVisible),
+                            enter = slideInVertically { it } + fadeIn(),
+                            exit = slideOutVertically { it } + fadeOut()
+                        ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 HorizontalDivider(
                                     thickness = 0.8.dp,
@@ -271,6 +285,7 @@ fun OsamaTranslateApp(
                                     preferences = preferences,
                                     liveState = browserLiveState,
                                     isWhisperReady = viewModel.isWhisperReady(),
+                                    onChromeVisibilityChange = { browserChromeVisible = it },
                                     onTargetLanguageChange = viewModel::setTargetLanguage,
                                     onSubtitleStyleChange = viewModel::setSubtitleStyle,
                                     onToggleBrowserDubbing = viewModel::setBrowserDubbingEnabled,

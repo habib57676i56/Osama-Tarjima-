@@ -24,10 +24,16 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,6 +52,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -56,6 +63,9 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PrivacyTip
@@ -64,6 +74,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -83,6 +94,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -94,6 +106,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
@@ -144,11 +157,11 @@ data class CapturedVideoStream(
 private data class QuickBookmark(val label: String, val url: String)
 
 private val DEFAULT_BOOKMARKS = listOf(
+    QuickBookmark("Google", "https://www.google.com/"),
     QuickBookmark("YouTube", "https://m.youtube.com/"),
     QuickBookmark("Archive.org", "https://archive.org/details/movies"),
     QuickBookmark("Wikimedia", "https://commons.wikimedia.org/wiki/Category:Videos"),
-    QuickBookmark("TED", "https://www.ted.com/talks"),
-    QuickBookmark("DuckDuckGo", "https://duckduckgo.com/")
+    QuickBookmark("TED", "https://www.ted.com/talks")
 )
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -158,6 +171,7 @@ fun BrowserScreen(
     preferences: AppPreferences,
     liveState: BrowserLiveTranslationState,
     isWhisperReady: Boolean,
+    onChromeVisibilityChange: (Boolean) -> Unit = {},
     onTargetLanguageChange: (TargetLanguage) -> Unit,
     onSubtitleStyleChange: (SubtitleStyle) -> Unit,
     onToggleBrowserDubbing: (Boolean) -> Unit,
@@ -173,11 +187,17 @@ fun BrowserScreen(
     val focusManager = LocalFocusManager.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val headlessEmulator = remember { isHeadlessNoRenderNodeEmulator() }
-    val defaultUrl = "https://m.youtube.com/"
+    val defaultUrl = "https://www.google.com/"
 
     var urlInput by remember { mutableStateOf(defaultUrl) }
     var currentPageUrl by remember { mutableStateOf(defaultUrl) }
-    var hasStartedBrowsing by remember { mutableStateOf(false) }
+    var hasStartedBrowsing by remember { mutableStateOf(true) }
+    var isChromeVisible by remember { mutableStateOf(true) }
+    var urlFieldFocused by remember { mutableStateOf(false) }
+    var hasVideoOnPage by remember { mutableStateOf(false) }
+    var showVideoOptions by remember { mutableStateOf(false) }
+    var lastAutoOptionsUrl by remember { mutableStateOf("") }
+    var lastAutoHideChromeUrl by remember { mutableStateOf("") }
     var currentPageTitle by remember { mutableStateOf("") }
     var loadProgress by remember { mutableIntStateOf(100) }
     var canGoBack by remember { mutableStateOf(false) }
@@ -197,6 +217,17 @@ fun BrowserScreen(
 
     // Keep phone screen awake whenever user is browsing/watching or translating live
     KeepScreenOnEffect(enabled = hasStartedBrowsing || liveState.isCapturing)
+
+    LaunchedEffect(isChromeVisible) {
+        onChromeVisibilityChange(isChromeVisible)
+    }
+
+    LaunchedEffect(liveState.isCapturing) {
+        if (liveState.isCapturing) {
+            hasVideoOnPage = true
+            showVideoOptions = true
+        }
+    }
 
     val projectionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -272,20 +303,19 @@ fun BrowserScreen(
     }
 
     fun normalizeAndLoad(raw: String) {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return
+        val target = normalizeBrowserUrlOrSearch(raw)
         focusManager.clearFocus()
-        val target = when {
-            trimmed.startsWith("http://", ignoreCase = true) ||
-                trimmed.startsWith("https://", ignoreCase = true) -> trimmed
-            trimmed.contains('.') && !trimmed.contains(' ') -> "https://$trimmed"
-            else -> "https://duckduckgo.com/?q=" + URLEncoder.encode(trimmed, "UTF-8")
-        }
         urlInput = target
         currentPageUrl = target
         rendererRecoveryNotice = false
         seenInterceptedUrls.clear()
         detectedStreams.clear()
+        val videoPage = isLikelyVideoPageUrl(target)
+        hasVideoOnPage = videoPage || liveState.isCapturing
+        showVideoOptions = videoPage || liveState.isCapturing
+        lastAutoOptionsUrl = if (videoPage) target else ""
+        lastAutoHideChromeUrl = ""
+        isChromeVisible = true
         if (!hasStartedBrowsing) {
             hasStartedBrowsing = true
         } else {
@@ -346,6 +376,13 @@ fun BrowserScreen(
             compareBy<CapturedVideoStream> { it.isLikelyAd }
                 .thenByDescending { it.durationSec }
         )
+        if (!shortAd) {
+            hasVideoOnPage = true
+            if (lastAutoOptionsUrl != currentPageUrl) {
+                lastAutoOptionsUrl = currentPageUrl
+                showVideoOptions = true
+            }
+        }
     }
 
     fun openStreamInStudio(stream: CapturedVideoStream) {
@@ -357,18 +394,14 @@ fun BrowserScreen(
         onOpenBrowserVideo(stream.url, stream.title, stream.headers)
     }
 
-    BackHandler(enabled = canGoBack || hasStartedBrowsing) {
-        if (canGoBack) {
-            webViewRef?.goBack()
-        } else {
-            hasStartedBrowsing = false
-            canGoForward = false
-            detectedStreams.clear()
-        }
+    BackHandler(enabled = canGoBack) {
+        isChromeVisible = true
+        webViewRef?.goBack()
     }
 
     DisposableEffect(Unit) {
         onDispose {
+            onChromeVisibilityChange(true)
             if (isIncognito) {
                 wipeWebViewSessionData(webViewRef)
             }
@@ -383,205 +416,149 @@ fun BrowserScreen(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Top Browser Bar & Controls
-        Surface(
-            color = barContainerColor,
-            tonalElevation = 2.dp
+        // Collapsible Top Browser Bar (hides automatically on scroll/video, reveals when swiping/scrolling up)
+        AnimatedVisibility(
+            visible = isChromeVisible,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+            Surface(
+                color = barContainerColor,
+                tonalElevation = 2.dp
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    IconButton(
-                        onClick = { webViewRef?.goBack() },
-                        enabled = canGoBack,
-                        modifier = Modifier.testTag("browser_back_btn")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                    IconButton(
-                        onClick = { webViewRef?.goForward() },
-                        enabled = canGoForward,
-                        modifier = Modifier.testTag("browser_forward_btn")
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Forward")
-                    }
-
-                    OutlinedTextField(
-                        value = urlInput,
-                        onValueChange = { urlInput = it },
-                        placeholder = { Text(strings.browserUrlHint, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        singleLine = true,
-                        leadingIcon = {
+                        IconButton(
+                            onClick = { webViewRef?.goBack() },
+                            enabled = canGoBack,
+                            modifier = Modifier.size(38.dp).testTag("browser_back_btn")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", modifier = Modifier.size(20.dp))
+                        }
+                        IconButton(
+                            onClick = { webViewRef?.goForward() },
+                            enabled = canGoForward,
+                            modifier = Modifier.size(38.dp).testTag("browser_forward_btn")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Forward", modifier = Modifier.size(20.dp))
+                        }
+                        IconButton(
+                            onClick = { normalizeAndLoad(defaultUrl) },
+                            modifier = Modifier.size(38.dp).testTag("browser_home_google_btn")
+                        ) {
                             Icon(
-                                imageVector = if (isIncognito) Icons.Filled.PrivacyTip else Icons.Filled.Language,
-                                contentDescription = null,
-                                tint = if (isIncognito) Color(0xFFC084FC) else MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
+                                Icons.Filled.Home,
+                                contentDescription = strings.browserGoogleHomeDesc,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
                             )
-                        },
-                        trailingIcon = {
-                            if (urlInput.isNotEmpty()) {
-                                IconButton(onClick = { urlInput = "" }) {
-                                    Icon(Icons.Filled.Close, contentDescription = "Clear", modifier = Modifier.size(18.dp))
+                        }
+
+                        OutlinedTextField(
+                            value = urlInput,
+                            onValueChange = { urlInput = it },
+                            placeholder = { Text(strings.browserUrlHint, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            singleLine = true,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (isIncognito) Icons.Filled.PrivacyTip else Icons.Filled.Language,
+                                    contentDescription = null,
+                                    tint = if (isIncognito) Color(0xFFC084FC) else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            trailingIcon = {
+                                if (urlInput.isNotEmpty()) {
+                                    IconButton(onClick = { urlInput = "" }) {
+                                        Icon(Icons.Filled.Close, contentDescription = "Clear", modifier = Modifier.size(16.dp))
+                                    }
                                 }
-                            }
-                        },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                        keyboardActions = KeyboardActions(onGo = { normalizeAndLoad(urlInput) }),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("browser_url_input")
-                    )
-
-                    IconButton(
-                        onClick = {
-                            if (!hasStartedBrowsing) {
-                                normalizeAndLoad(urlInput.ifBlank { defaultUrl })
-                            } else if (loadProgress in 1..99) {
-                                webViewRef?.stopLoading()
-                            } else {
-                                webViewRef?.reload()
-                            }
-                        },
-                        modifier = Modifier.testTag("browser_reload_btn")
-                    ) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Reload")
-                    }
-                }
-
-                // Quick Sites + Incognito Badge
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    FilterChip(
-                        selected = isIncognito,
-                        onClick = { toggleIncognitoMode() },
-                        leadingIcon = {
-                            Icon(Icons.Filled.PrivacyTip, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        label = { Text(strings.browserIncognitoLabel, maxLines = 1) },
-                        modifier = Modifier.testTag("browser_incognito_toggle")
-                    )
-                    DEFAULT_BOOKMARKS.forEach { bm ->
-                        AssistChip(
-                            onClick = { normalizeAndLoad(bm.url) },
-                            label = { Text(bm.label, maxLines = 1) }
+                            },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                            keyboardActions = KeyboardActions(onGo = { normalizeAndLoad(urlInput) }),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .onFocusChanged { urlFieldFocused = it.isFocused }
+                                .testTag("browser_url_input")
                         )
-                    }
-                }
 
-                if (isIncognito) {
-                    Text(
-                        text = strings.browserIncognitoActiveBanner,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFFD8B4FE),
-                        modifier = Modifier.padding(horizontal = 4.dp)
-                    )
-                }
-
-                // Instant In-Browser Live Translation & Dubbing Controls (works on YouTube, Incognito, & after ads)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            if (liveState.isCapturing) {
-                                onStopLiveTranslation()
-                            } else {
-                                requestLiveTranslationStart()
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (liveState.isCapturing) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            }
-                        ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                        modifier = Modifier.testTag("browser_live_translate_btn")
-                    ) {
-                        Icon(
-                            imageVector = if (liveState.isCapturing) Icons.Filled.Stop else Icons.Filled.Translate,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = if (liveState.isCapturing) strings.browserStopTranslateBtn else strings.browserLiveTranslateBtn,
-                            maxLines = 1
-                        )
+                        IconButton(
+                            onClick = {
+                                if (!hasStartedBrowsing) {
+                                    normalizeAndLoad(urlInput.ifBlank { defaultUrl })
+                                } else if (loadProgress in 1..99) {
+                                    webViewRef?.stopLoading()
+                                } else {
+                                    webViewRef?.reload()
+                                }
+                            },
+                            modifier = Modifier.size(38.dp).testTag("browser_reload_btn")
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = "Reload", modifier = Modifier.size(20.dp))
+                        }
+                        IconButton(
+                            onClick = {
+                                focusManager.clearFocus()
+                                isChromeVisible = false
+                            },
+                            modifier = Modifier.size(38.dp).testTag("browser_hide_bars_btn")
+                        ) {
+                            Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Hide bars", modifier = Modifier.size(20.dp))
+                        }
                     }
 
-                    FilterChip(
-                        selected = liveState.dubbingEnabled,
-                        onClick = { onToggleBrowserDubbing(!liveState.dubbingEnabled) },
-                        leadingIcon = {
-                            Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        label = { Text(strings.browserDubbingChip, maxLines = 1) },
-                        modifier = Modifier.testTag("browser_dubbing_chip")
-                    )
-
-                    FilterChip(
-                        selected = preferences.autoSpeakerGender,
-                        onClick = { onToggleAutoSpeakerGender(!preferences.autoSpeakerGender) },
-                        label = { Text("♂/♀", maxLines = 1) },
-                        modifier = Modifier.testTag("browser_auto_gender_chip")
-                    )
-
-                    FilterChip(
-                        selected = preferences.noiseSuppressionEnabled,
-                        onClick = { onToggleNoiseSuppression(!preferences.noiseSuppressionEnabled) },
-                        leadingIcon = {
-                            Icon(Icons.Filled.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        label = { Text(strings.noiseSuppressionLabel, maxLines = 1) },
-                        modifier = Modifier.testTag("browser_noise_filter_chip")
-                    )
-
-                    TargetLanguage.entries.forEach { tgt ->
-                        FilterChip(
-                            selected = preferences.targetLanguage == tgt,
-                            onClick = { onTargetLanguageChange(tgt) },
-                            label = { Text(tgt.code.uppercase(), maxLines = 1) }
-                        )
-                    }
-
-                    AssistChip(
-                        onClick = { showSubtitleSheet = true },
-                        leadingIcon = {
-                            Icon(Icons.Filled.Subtitles, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        label = { Text(strings.subtitleStyleBtn, maxLines = 1) },
-                        modifier = Modifier.testTag("browser_subtitle_style_btn")
-                    )
-                }
-
-                if (loadProgress in 1..99) {
-                    LinearProgressIndicator(
-                        progress = { loadProgress / 100f },
+                    // Quick Sites + Incognito Badge (clean Google browsing before video starts)
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(3.dp)
-                    )
+                            .horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = isIncognito,
+                            onClick = { toggleIncognitoMode() },
+                            leadingIcon = {
+                                Icon(Icons.Filled.PrivacyTip, contentDescription = null, modifier = Modifier.size(15.dp))
+                            },
+                            label = { Text(strings.browserIncognitoLabel, maxLines = 1) },
+                            modifier = Modifier.testTag("browser_incognito_toggle")
+                        )
+                        DEFAULT_BOOKMARKS.forEach { bm ->
+                            AssistChip(
+                                onClick = { normalizeAndLoad(bm.url) },
+                                label = { Text(bm.label, maxLines = 1) }
+                            )
+                        }
+                    }
+
+                    if (isIncognito) {
+                        Text(
+                            text = strings.browserIncognitoActiveBanner,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFD8B4FE),
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                    }
+
+                    if (loadProgress in 1..99) {
+                        LinearProgressIndicator(
+                            progress = { loadProgress / 100f },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                        )
+                    }
                 }
             }
         }
@@ -628,6 +605,17 @@ fun BrowserScreen(
                                     settings.offscreenPreRaster = false
                                 }
 
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                    setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
+                                        val dy = scrollY - oldScrollY
+                                        if (dy > 16 && scrollY > 96 && !urlFieldFocused) {
+                                            if (isChromeVisible) isChromeVisible = false
+                                        } else if (dy < -14 || scrollY <= 20) {
+                                            if (!isChromeVisible) isChromeVisible = true
+                                        }
+                                    }
+                                }
+
                                 addJavascriptInterface(
                                     object {
                                         @JavascriptInterface
@@ -640,6 +628,25 @@ fun BrowserScreen(
                                                 val title = pageTitle?.trim().takeIf { !it.isNullOrBlank() } ?: currentPageTitle
                                                 if (StreamHeaderStore.isLikelyVideoStreamUrl(cleanSrc)) {
                                                     recordDetectedStream(cleanSrc, title, currentPageUrl, durationSec)
+                                                }
+                                            }
+                                        }
+
+                                        @JavascriptInterface
+                                        fun onVideoState(hasVideo: Boolean, playing: Boolean) {
+                                            mainHandler.post {
+                                                val active = hasVideo ||
+                                                    detectedStreams.any { !it.isLikelyAd } ||
+                                                    liveState.isCapturing ||
+                                                    isLikelyVideoPageUrl(currentPageUrl)
+                                                hasVideoOnPage = active
+                                                if (active && lastAutoOptionsUrl != currentPageUrl) {
+                                                    lastAutoOptionsUrl = currentPageUrl
+                                                    showVideoOptions = true
+                                                }
+                                                if (playing && lastAutoHideChromeUrl != currentPageUrl && !urlFieldFocused) {
+                                                    lastAutoHideChromeUrl = currentPageUrl
+                                                    isChromeVisible = false
                                                 }
                                             }
                                         }
@@ -689,8 +696,21 @@ fun BrowserScreen(
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         super.onPageFinished(view, url)
                                         if (!url.isNullOrBlank() && url != "about:blank") {
+                                            val changedPage = url != currentPageUrl
                                             currentPageUrl = url
                                             urlInput = url
+                                            if (changedPage) {
+                                                val videoPage = isLikelyVideoPageUrl(url)
+                                                hasVideoOnPage = videoPage || liveState.isCapturing
+                                                showVideoOptions = videoPage || liveState.isCapturing
+                                                if (videoPage) {
+                                                    lastAutoOptionsUrl = url
+                                                } else {
+                                                    lastAutoOptionsUrl = ""
+                                                    lastAutoHideChromeUrl = ""
+                                                    isChromeVisible = true
+                                                }
+                                            }
                                         }
                                         canGoBack = view?.canGoBack() == true
                                         canGoForward = view?.canGoForward() == true
@@ -840,12 +860,189 @@ fun BrowserScreen(
                 }
             }
 
-            // Bottom Overlay Stack: Whisper missing warning + Optional Studio Player Pill
+            // Video Translation & Dubbing Options Panel — appears automatically once a video is placed/played
+            val hasVideoReady = hasVideoOnPage || liveState.isCapturing || detectedStreams.any { !it.isLikelyAd }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = hasVideoReady && showVideoOptions,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)),
+                    border = studioGlassBorder(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("browser_video_options_panel")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Tune,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = strings.browserVideoOptionsTitle,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            IconButton(
+                                onClick = { showVideoOptions = false },
+                                modifier = Modifier.size(28.dp).testTag("browser_collapse_options_btn")
+                            ) {
+                                Icon(Icons.Filled.KeyboardArrowUp, contentDescription = strings.cancel, modifier = Modifier.size(18.dp))
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    if (liveState.isCapturing) {
+                                        onStopLiveTranslation()
+                                    } else {
+                                        requestLiveTranslationStart()
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (liveState.isCapturing) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    }
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier.testTag("browser_live_translate_btn")
+                            ) {
+                                Icon(
+                                    imageVector = if (liveState.isCapturing) Icons.Filled.Stop else Icons.Filled.Translate,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (liveState.isCapturing) strings.browserStopTranslateBtn else strings.browserLiveTranslateBtn,
+                                    maxLines = 1
+                                )
+                            }
+
+                            FilterChip(
+                                selected = liveState.dubbingEnabled,
+                                onClick = { onToggleBrowserDubbing(!liveState.dubbingEnabled) },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                label = { Text(strings.browserDubbingChip, maxLines = 1) },
+                                modifier = Modifier.testTag("browser_dubbing_chip")
+                            )
+
+                            FilterChip(
+                                selected = preferences.autoSpeakerGender,
+                                onClick = { onToggleAutoSpeakerGender(!preferences.autoSpeakerGender) },
+                                label = { Text("♂/♀", maxLines = 1) },
+                                modifier = Modifier.testTag("browser_auto_gender_chip")
+                            )
+
+                            FilterChip(
+                                selected = preferences.noiseSuppressionEnabled,
+                                onClick = { onToggleNoiseSuppression(!preferences.noiseSuppressionEnabled) },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                label = { Text(strings.noiseSuppressionLabel, maxLines = 1) },
+                                modifier = Modifier.testTag("browser_noise_filter_chip")
+                            )
+
+                            TargetLanguage.entries.forEach { tgt ->
+                                FilterChip(
+                                    selected = preferences.targetLanguage == tgt,
+                                    onClick = { onTargetLanguageChange(tgt) },
+                                    label = { Text(tgt.code.uppercase(), maxLines = 1) }
+                                )
+                            }
+
+                            AssistChip(
+                                onClick = { showSubtitleSheet = true },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Subtitles, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                label = { Text(strings.subtitleStyleBtn, maxLines = 1) },
+                                modifier = Modifier.testTag("browser_subtitle_style_btn")
+                            )
+                        }
+                    }
+                }
+                }
+            }
+
+            if (hasVideoReady && !showVideoOptions) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                    border = studioGlassBorder(),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                        .clickable { showVideoOptions = true }
+                        .testTag("browser_expand_options_pill")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.Tune,
+                            contentDescription = strings.browserVideoOptionsTitle,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = strings.browserVideoOptionsTitle,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Icon(
+                            Icons.Filled.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+
+            // Bottom Overlay Stack: Whisper missing warning + Optional Studio Player Pill + Swipe-Up Reveal Handle
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(10.dp),
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -917,20 +1114,41 @@ fun BrowserScreen(
                             }
                         }
                     }
-                } else if (!liveState.isCapturing) {
+                }
+
+                if (!isChromeVisible) {
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
+                        border = studioGlassBorder(),
+                        modifier = Modifier
+                            .pointerInput(Unit) {
+                                detectVerticalDragGestures { _, dragAmount ->
+                                    if (dragAmount < -10f) {
+                                        isChromeVisible = true
+                                    }
+                                }
+                            }
+                            .clickable { isChromeVisible = true }
+                            .testTag("browser_reveal_bars_handle")
                     ) {
-                        Text(
-                            text = strings.browserNoVideoYetTip,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.KeyboardArrowUp,
+                                contentDescription = strings.browserShowBarsHint,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = strings.browserShowBarsHint,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
                 }
             }
@@ -1117,23 +1335,80 @@ private const val VIDEO_DETECTOR_JS = """
   }
   function scanAll() {
     var vids = document.querySelectorAll('video');
+    var hasVid = false;
+    var anyPlaying = false;
     for (var i = 0; i < vids.length; i++) {
-      reportVideo(vids[i]);
+      var v = vids[i];
+      if ((v.currentSrc || v.src || v.readyState >= 1 || v.videoWidth > 0)) {
+        hasVid = true;
+      }
+      if (!v.paused && !v.ended && v.readyState >= 2) {
+        anyPlaying = true;
+      }
+      reportVideo(v);
+    }
+    if (window.OsamaBrowser && window.OsamaBrowser.onVideoState) {
+      window.OsamaBrowser.onVideoState(hasVid, anyPlaying);
     }
   }
   document.addEventListener('play', function(e) {
-    if (e && e.target && e.target.tagName === 'VIDEO') reportVideo(e.target);
+    if (e && e.target && e.target.tagName === 'VIDEO') {
+      reportVideo(e.target);
+      if (window.OsamaBrowser && window.OsamaBrowser.onVideoState) {
+        window.OsamaBrowser.onVideoState(true, true);
+      }
+    }
+  }, true);
+  document.addEventListener('playing', function(e) {
+    if (e && e.target && e.target.tagName === 'VIDEO') {
+      if (window.OsamaBrowser && window.OsamaBrowser.onVideoState) {
+        window.OsamaBrowser.onVideoState(true, true);
+      }
+    }
   }, true);
   document.addEventListener('loadedmetadata', function(e) {
-    if (e && e.target && e.target.tagName === 'VIDEO') reportVideo(e.target);
+    if (e && e.target && e.target.tagName === 'VIDEO') {
+      reportVideo(e.target);
+      if (window.OsamaBrowser && window.OsamaBrowser.onVideoState) {
+        window.OsamaBrowser.onVideoState(true, !e.target.paused);
+      }
+    }
   }, true);
   document.addEventListener('durationchange', function(e) {
     if (e && e.target && e.target.tagName === 'VIDEO') reportVideo(e.target);
   }, true);
   scanAll();
-  setInterval(scanAll, 2500);
+  setInterval(scanAll, 1500);
 })();
 """
+
+internal fun normalizeBrowserUrlOrSearch(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return "https://www.google.com/"
+    return when {
+        trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+        trimmed.contains('.') && !trimmed.contains(' ') -> "https://$trimmed"
+        else -> "https://www.google.com/search?q=" + URLEncoder.encode(trimmed, "UTF-8")
+    }
+}
+
+internal fun isLikelyVideoPageUrl(url: String): Boolean {
+    val lower = url.lowercase()
+    if (lower.startsWith("https://www.google.") && !lower.contains("/video")) return false
+    return lower.contains("/watch") ||
+        lower.contains("youtu.be/") ||
+        lower.contains("/shorts/") ||
+        lower.contains("/video/") ||
+        lower.contains("/videos/") ||
+        lower.contains("vimeo.com/") ||
+        lower.contains("dailymotion.com/video") ||
+        lower.contains("twitch.tv/") ||
+        lower.contains(".mp4") ||
+        lower.contains(".m3u8") ||
+        lower.contains(".webm") ||
+        lower.contains(".mkv")
+}
 
 private fun isHeadlessNoRenderNodeEmulator(): Boolean {
     val hasDrmNode = runCatching {

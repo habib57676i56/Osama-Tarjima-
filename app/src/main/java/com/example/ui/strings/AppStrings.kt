@@ -136,7 +136,10 @@ data class UiStrings(
     val presetNetflix: String,
     val presetNeon: String,
     val presetMinimal: String,
-    val swapLanguagesDesc: String
+    val swapLanguagesDesc: String,
+    val browserShowBarsHint: String,
+    val browserVideoOptionsTitle: String,
+    val browserGoogleHomeDesc: String
 ) {
     fun sourceLabel(lang: SourceLanguage): String = when (lang) {
         SourceLanguage.AUTO -> autoDetect
@@ -325,7 +328,10 @@ fun stringsFor(lang: AppUiLanguage): UiStrings = when (lang) {
         presetNetflix = "أبيض واضح",
         presetNeon = "نيون سماوي",
         presetMinimal = "شفاف أنيق",
-        swapLanguagesDesc = "تبديل اللغتين"
+        swapLanguagesDesc = "تبديل اللغتين",
+        browserShowBarsHint = "اسحب للأعلى لإظهار الأشرطة",
+        browserVideoOptionsTitle = "خيارات الفيديو",
+        browserGoogleHomeDesc = "الرئيسية (جوجل)"
     ).apply { currentUiLang = AppUiLanguage.AR }
 
     AppUiLanguage.EN -> UiStrings(
@@ -459,7 +465,10 @@ fun stringsFor(lang: AppUiLanguage): UiStrings = when (lang) {
         presetNetflix = "Crisp White",
         presetNeon = "Cyber Cyan",
         presetMinimal = "Clean Glass",
-        swapLanguagesDesc = "Swap languages"
+        swapLanguagesDesc = "Swap languages",
+        browserShowBarsHint = "Swipe up or tap for bars",
+        browserVideoOptionsTitle = "Video Options",
+        browserGoogleHomeDesc = "Google Home"
     ).apply { currentUiLang = AppUiLanguage.EN }
 
     AppUiLanguage.RU -> UiStrings(
@@ -593,6 +602,9 @@ fun stringsFor(lang: AppUiLanguage): UiStrings = when (lang) {
         presetNetflix = "Чистый Белый",
         presetNeon = "Неон Циан",
         presetMinimal = "Лёгкий",
-        swapLanguagesDesc = "Поменять языки"
+        swapLanguagesDesc = "Поменять языки",
+        browserShowBarsHint = "Смахните вверх для панелей",
+        browserVideoOptionsTitle = "Опции видео",
+        browserGoogleHomeDesc = "Главная (Google)"
     ).apply { currentUiLang = AppUiLanguage.RU }
 }

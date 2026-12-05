@@ -17,6 +17,8 @@ import com.example.model.TargetLanguage
 import com.example.model.VoiceGender
 import com.example.model.WhisperTier
 import com.example.ui.components.computeSubtitleDragFraction
+import com.example.ui.screens.isLikelyVideoPageUrl
+import com.example.ui.screens.normalizeBrowserUrlOrSearch
 import com.example.ui.strings.stringsFor
 import kotlin.math.PI
 import kotlin.math.sin
@@ -260,5 +262,18 @@ class ExampleUnitTest {
             containerHeightPx = 1000f
         )
         assertEquals(0.05f, clampedTop, 0.001f)
+    }
+
+    @Test
+    fun browserUrlAndVideoDetection_usesGoogleAndDetectsVideoPages() {
+        assertEquals("https://www.google.com/", normalizeBrowserUrlOrSearch(""))
+        assertEquals("https://www.google.com/search?q=learn+english", normalizeBrowserUrlOrSearch("learn english"))
+        assertEquals("https://youtube.com", normalizeBrowserUrlOrSearch("youtube.com"))
+        assertEquals("https://m.youtube.com/watch?v=abc", normalizeBrowserUrlOrSearch("https://m.youtube.com/watch?v=abc"))
+
+        assertFalse(isLikelyVideoPageUrl("https://www.google.com/"))
+        assertFalse(isLikelyVideoPageUrl("https://www.google.com/search?q=movies"))
+        assertTrue(isLikelyVideoPageUrl("https://m.youtube.com/watch?v=dQw4w9WgXcQ"))
+        assertTrue(isLikelyVideoPageUrl("https://cdn.example.com/film.mp4"))
     }
 }
