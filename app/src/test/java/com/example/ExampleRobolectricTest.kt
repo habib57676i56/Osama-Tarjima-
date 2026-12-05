@@ -59,6 +59,8 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("nav_browser").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("browser_url_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("browser_incognito_toggle").assertIsDisplayed()
+        composeRule.onNodeWithTag("browser_live_translate_btn").assertIsDisplayed()
 
         composeRule.onNodeWithTag("nav_models").performClick()
         composeRule.waitForIdle()

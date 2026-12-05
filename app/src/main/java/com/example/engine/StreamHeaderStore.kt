@@ -6,7 +6,7 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Thread-safe in-memory store for HTTP headers (Referer, Cookie, User-Agent)
  * captured from the in-app WebView when opening online video streams, plus
- * media URL heuristics for video stream detection.
+ * media URL heuristics and ad-stream filtering.
  */
 object StreamHeaderStore {
 
@@ -14,6 +14,38 @@ object StreamHeaderStore {
         "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
 
     private val headersByUrl = ConcurrentHashMap<String, Map<String, String>>()
+
+    private val AD_KEYWORDS = listOf(
+        "doubleclick.net",
+        "googlesyndication.com",
+        "googleadservices.com",
+        "adservice.google",
+        "pagead2.",
+        "/pagead/",
+        "imasdk.googleapis",
+        "/vast",
+        "vast.xml",
+        "/vmap",
+        "preroll",
+        "midroll",
+        "adsystem",
+        "adserver",
+        "adsrvr",
+        "taboola.com",
+        "outbrain.com",
+        "mgid.com",
+        "exoclick",
+        "popads",
+        "juicyads",
+        "trafficjunky",
+        "rubiconproject",
+        "pubmatic",
+        "openx.net",
+        "criteo",
+        "/ads/",
+        "/ad_break",
+        "ad_tag="
+    )
 
     fun putHeaders(url: String, headers: Map<String, String>) {
         if (url.isBlank() || headers.isEmpty()) return
@@ -33,6 +65,11 @@ object StreamHeaderStore {
         return base
     }
 
+    fun isLikelyAdUrl(url: String): Boolean {
+        val lower = url.trim().lowercase(Locale.US)
+        return AD_KEYWORDS.any { keyword -> lower.contains(keyword) }
+    }
+
     fun isLikelyVideoStreamUrl(url: String, mimeHint: String? = null): Boolean {
         val trimmed = url.trim()
         if (!trimmed.startsWith("http://", ignoreCase = true) &&
@@ -41,17 +78,17 @@ object StreamHeaderStore {
             return false
         }
 
+        if (isLikelyAdUrl(trimmed)) return false
+
         val lower = trimmed.lowercase(Locale.US)
         val pathPart = lower.substringBefore('?').substringBefore('#')
 
-        // Ignore obvious non-video assets and tiny analytics/ad pixels
         val ignoredExts = listOf(
             ".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg",
             ".ico", ".woff", ".woff2", ".ttf", ".json", ".xml", ".html", ".htm", ".vtt", ".srt"
         )
         if (ignoredExts.any { pathPart.endsWith(it) }) return false
 
-        // Ignore single HLS/DASH media chunks when a full playlist/manifest exists
         if (pathPart.endsWith(".ts") || pathPart.endsWith(".m4s")) return false
 
         val videoExts = listOf(".mp4", ".m3u8", ".mpd", ".webm", ".mkv", ".mov", ".m4v")

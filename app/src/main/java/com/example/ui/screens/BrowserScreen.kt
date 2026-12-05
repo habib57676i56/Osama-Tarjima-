@@ -1,7 +1,12 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.webkit.CookieManager
@@ -10,10 +15,15 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,16 +48,21 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PrivacyTip
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Translate
-import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -55,10 +70,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -68,26 +83,43 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import com.example.engine.BrowserAudioCaptureBus
 import com.example.engine.StreamHeaderStore
+import com.example.model.AppPreferences
+import com.example.model.TargetLanguage
 import com.example.ui.strings.UiStrings
+import com.example.ui.viewmodel.BrowserLiveTranslationState
 import java.net.URLEncoder
 
 data class CapturedVideoStream(
     val url: String,
     val title: String,
-    val headers: Map<String, String>
+    val headers: Map<String, String>,
+    val durationSec: Double = 0.0,
+    val isLikelyAd: Boolean = false
 )
 
 private data class QuickBookmark(val label: String, val url: String)
 
 private val DEFAULT_BOOKMARKS = listOf(
+    QuickBookmark("YouTube", "https://m.youtube.com/"),
     QuickBookmark("Archive.org", "https://archive.org/details/movies"),
     QuickBookmark("Wikimedia", "https://commons.wikimedia.org/wiki/Category:Videos"),
     QuickBookmark("TED", "https://www.ted.com/talks"),
@@ -98,6 +130,14 @@ private val DEFAULT_BOOKMARKS = listOf(
 @Composable
 fun BrowserScreen(
     strings: UiStrings,
+    preferences: AppPreferences,
+    liveState: BrowserLiveTranslationState,
+    isWhisperReady: Boolean,
+    onTargetLanguageChange: (TargetLanguage) -> Unit,
+    onToggleBrowserDubbing: (Boolean) -> Unit,
+    onStartMicFallback: () -> Unit,
+    onStopLiveTranslation: () -> Unit,
+    onNavigateToModels: () -> Unit,
     onOpenBrowserVideo: (url: String, title: String, headers: Map<String, String>) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -105,18 +145,90 @@ fun BrowserScreen(
     val focusManager = LocalFocusManager.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
-    var urlInput by remember { mutableStateOf("https://archive.org/details/movies") }
-    var currentPageUrl by remember { mutableStateOf("https://archive.org/details/movies") }
+    var urlInput by remember { mutableStateOf("https://m.youtube.com/") }
+    var currentPageUrl by remember { mutableStateOf("https://m.youtube.com/") }
     var currentPageTitle by remember { mutableStateOf("") }
     var loadProgress by remember { mutableIntStateOf(100) }
     var canGoBack by remember { mutableStateOf(false) }
     var canGoForward by remember { mutableStateOf(false) }
-    var autoTranslateOnPlay by remember { mutableStateOf(true) }
-    var hasBlobStream by remember { mutableStateOf(false) }
+    var isIncognito by remember { mutableStateOf(false) }
     var showStreamPicker by remember { mutableStateOf(false) }
 
     val detectedStreams = remember { mutableStateListOf<CapturedVideoStream>() }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    val projectionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            BrowserAudioCaptureBus.startProjectionCapture(context, result.resultCode, data)
+        } else {
+            // If internal capture prompt was declined, seamlessly fall back to live audio capture
+            onStartMicFallback()
+        }
+    }
+
+    fun launchMediaProjectionOrMic() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val mgr = context.getSystemService(MediaProjectionManager::class.java)
+            if (mgr != null) {
+                projectionLauncher.launch(mgr.createScreenCaptureIntent())
+                return
+            }
+        }
+        onStartMicFallback()
+    }
+
+    val recordAudioPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchMediaProjectionOrMic()
+        }
+    }
+
+    fun requestLiveTranslationStart() {
+        if (!isWhisperReady) {
+            onNavigateToModels()
+            return
+        }
+        val hasMic = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasMic) {
+            launchMediaProjectionOrMic()
+        } else {
+            recordAudioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    fun wipeWebViewSessionData(view: WebView?) {
+        runCatching {
+            CookieManager.getInstance().removeAllCookies(null)
+            CookieManager.getInstance().flush()
+            WebStorage.getInstance().deleteAllData()
+        }
+        view?.apply {
+            clearCache(true)
+            clearHistory()
+            clearFormData()
+        }
+    }
+
+    fun toggleIncognitoMode() {
+        val next = !isIncognito
+        isIncognito = next
+        wipeWebViewSessionData(webViewRef)
+        webViewRef?.settings?.apply {
+            cacheMode = if (next) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
+            @Suppress("DEPRECATION")
+            saveFormData = !next
+        }
+        detectedStreams.clear()
+        webViewRef?.reload()
+    }
 
     fun normalizeAndLoad(raw: String) {
         val trimmed = raw.trim()
@@ -130,7 +242,6 @@ fun BrowserScreen(
         }
         urlInput = target
         detectedStreams.clear()
-        hasBlobStream = false
         webViewRef?.loadUrl(target)
     }
 
@@ -148,23 +259,49 @@ fun BrowserScreen(
         return headers
     }
 
-    fun recordDetectedStream(streamUrl: String, title: String, pageUrl: String) {
+    fun recordDetectedStream(
+        streamUrl: String,
+        title: String,
+        pageUrl: String,
+        durationSec: Double = 0.0
+    ) {
         if (!StreamHeaderStore.isLikelyVideoStreamUrl(streamUrl)) return
         val headers = buildHeadersForStream(streamUrl, pageUrl)
         StreamHeaderStore.putHeaders(streamUrl, headers)
         val cleanTitle = title.ifBlank {
             Uri.parse(streamUrl).lastPathSegment?.take(42) ?: "Web Video"
         }
+        val shortAd = durationSec in 0.5..39.0 && !StreamHeaderStore.isHlsUrl(streamUrl)
+        val item = CapturedVideoStream(
+            url = streamUrl,
+            title = cleanTitle,
+            headers = headers,
+            durationSec = durationSec,
+            isLikelyAd = shortAd
+        )
         val existingIdx = detectedStreams.indexOfFirst { it.url == streamUrl }
-        val item = CapturedVideoStream(url = streamUrl, title = cleanTitle, headers = headers)
         if (existingIdx >= 0) {
-            detectedStreams[existingIdx] = item
+            val prev = detectedStreams[existingIdx]
+            detectedStreams[existingIdx] = item.copy(
+                durationSec = maxOf(prev.durationSec, durationSec),
+                isLikelyAd = if (durationSec >= 40.0) false else prev.isLikelyAd && shortAd
+            )
         } else {
-            detectedStreams.add(0, item)
+            if (shortAd) {
+                detectedStreams.add(item)
+            } else {
+                detectedStreams.add(0, item)
+            }
         }
+        // Keep full-length non-ad streams prioritized at top
+        detectedStreams.sortWith(
+            compareBy<CapturedVideoStream> { it.isLikelyAd }
+                .thenByDescending { it.durationSec }
+        )
     }
 
-    fun launchTranslatorForStream(stream: CapturedVideoStream) {
+    fun openStreamInStudio(stream: CapturedVideoStream) {
+        onStopLiveTranslation()
         webViewRef?.evaluateJavascript(
             "document.querySelectorAll('video').forEach(function(v){try{v.pause();}catch(e){}});",
             null
@@ -178,6 +315,9 @@ fun BrowserScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            if (isIncognito) {
+                wipeWebViewSessionData(webViewRef)
+            }
             webViewRef?.apply {
                 stopLoading()
                 removeJavascriptInterface("OsamaBrowser")
@@ -187,10 +327,16 @@ fun BrowserScreen(
         }
     }
 
+    val barContainerColor = if (isIncognito) {
+        Color(0xFF1F1638)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+
     Column(modifier = modifier.fillMaxSize()) {
-        // Top Browser Bar & Navigation
+        // Top Browser Bar & Controls
         Surface(
-            color = MaterialTheme.colorScheme.surface,
+            color = barContainerColor,
             tonalElevation = 2.dp
         ) {
             Column(
@@ -225,7 +371,12 @@ fun BrowserScreen(
                         placeholder = { Text(strings.browserUrlHint, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
                         leadingIcon = {
-                            Icon(Icons.Filled.Language, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(
+                                imageVector = if (isIncognito) Icons.Filled.PrivacyTip else Icons.Filled.Language,
+                                contentDescription = null,
+                                tint = if (isIncognito) Color(0xFFC084FC) else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
                         },
                         trailingIcon = {
                             if (urlInput.isNotEmpty()) {
@@ -256,7 +407,7 @@ fun BrowserScreen(
                     }
                 }
 
-                // Quick Sites & Auto-Translate on Play switch
+                // Quick Sites + Incognito Badge
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -264,6 +415,15 @@ fun BrowserScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    FilterChip(
+                        selected = isIncognito,
+                        onClick = { toggleIncognitoMode() },
+                        leadingIcon = {
+                            Icon(Icons.Filled.PrivacyTip, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = { Text(strings.browserIncognitoLabel, maxLines = 1) },
+                        modifier = Modifier.testTag("browser_incognito_toggle")
+                    )
                     DEFAULT_BOOKMARKS.forEach { bm ->
                         AssistChip(
                             onClick = { normalizeAndLoad(bm.url) },
@@ -272,34 +432,70 @@ fun BrowserScreen(
                     }
                 }
 
+                if (isIncognito) {
+                    Text(
+                        text = strings.browserIncognitoActiveBanner,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFD8B4FE),
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                }
+
+                // Instant In-Browser Live Translation & Dubbing Controls (works on YouTube, Incognito, & after ads)
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.weight(1f)
+                    Button(
+                        onClick = {
+                            if (liveState.isCapturing) {
+                                onStopLiveTranslation()
+                            } else {
+                                requestLiveTranslationStart()
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (liveState.isCapturing) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            }
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier.testTag("browser_live_translate_btn")
                     ) {
                         Icon(
-                            Icons.Filled.Translate,
+                            imageVector = if (liveState.isCapturing) Icons.Filled.Stop else Icons.Filled.Translate,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(18.dp)
                         )
+                        Spacer(Modifier.width(6.dp))
                         Text(
-                            text = strings.browserAutoTranslateOnPlay,
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            text = if (liveState.isCapturing) strings.browserStopTranslateBtn else strings.browserLiveTranslateBtn,
+                            maxLines = 1
                         )
                     }
-                    Switch(
-                        checked = autoTranslateOnPlay,
-                        onCheckedChange = { autoTranslateOnPlay = it },
-                        modifier = Modifier.testTag("browser_auto_translate_switch")
+
+                    FilterChip(
+                        selected = liveState.dubbingEnabled,
+                        onClick = { onToggleBrowserDubbing(!liveState.dubbingEnabled) },
+                        leadingIcon = {
+                            Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = { Text(strings.browserDubbingChip, maxLines = 1) },
+                        modifier = Modifier.testTag("browser_dubbing_chip")
                     )
+
+                    TargetLanguage.entries.forEach { tgt ->
+                        FilterChip(
+                            selected = preferences.targetLanguage == tgt,
+                            onClick = { onTargetLanguageChange(tgt) },
+                            label = { Text(tgt.code.uppercase(), maxLines = 1) }
+                        )
+                    }
                 }
 
                 if (loadProgress in 1..99) {
@@ -313,7 +509,7 @@ fun BrowserScreen(
             }
         }
 
-        // Main WebView + Floating Detected-Video Bar
+        // Main WebView + Floating Subtitles & Stream Action
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             AndroidView(
                 factory = { ctx ->
@@ -332,27 +528,15 @@ fun BrowserScreen(
                         addJavascriptInterface(
                             object {
                                 @JavascriptInterface
-                                fun onMediaSource(src: String?, pageTitle: String?, fromPlayEvent: Boolean) {
+                                fun onMediaSource(src: String?, pageTitle: String?, durationSec: Double) {
                                     val cleanSrc = src?.trim().orEmpty()
                                     if (cleanSrc.isEmpty()) return
+                                    // Never block on blob:/YouTube streams; only record direct http/https streams for optional Studio player
+                                    if (cleanSrc.startsWith("blob:", ignoreCase = true)) return
                                     mainHandler.post {
                                         val title = pageTitle?.trim().takeIf { !it.isNullOrBlank() } ?: currentPageTitle
-                                        if (cleanSrc.startsWith("blob:", ignoreCase = true)) {
-                                            hasBlobStream = true
-                                            if (fromPlayEvent && autoTranslateOnPlay && detectedStreams.isNotEmpty()) {
-                                                launchTranslatorForStream(detectedStreams.first())
-                                            }
-                                            return@post
-                                        }
                                         if (StreamHeaderStore.isLikelyVideoStreamUrl(cleanSrc)) {
-                                            recordDetectedStream(cleanSrc, title, currentPageUrl)
-                                            if (fromPlayEvent && autoTranslateOnPlay) {
-                                                val match = detectedStreams.firstOrNull { it.url == cleanSrc }
-                                                    ?: detectedStreams.firstOrNull()
-                                                if (match != null) {
-                                                    launchTranslatorForStream(match)
-                                                }
-                                            }
+                                            recordDetectedStream(cleanSrc, title, currentPageUrl, durationSec)
                                         }
                                     }
                                 }
@@ -379,10 +563,7 @@ fun BrowserScreen(
                             ): Boolean {
                                 val reqUri = request?.url ?: return false
                                 val scheme = reqUri.scheme?.lowercase() ?: ""
-                                if (scheme == "http" || scheme == "https") {
-                                    return false
-                                }
-                                return true
+                                return scheme != "http" && scheme != "https"
                             }
 
                             override fun shouldInterceptRequest(
@@ -393,7 +574,7 @@ fun BrowserScreen(
                                 val accept = request.requestHeaders?.get("Accept")
                                 if (StreamHeaderStore.isLikelyVideoStreamUrl(reqUrl, accept)) {
                                     mainHandler.post {
-                                        recordDetectedStream(reqUrl, currentPageTitle, currentPageUrl)
+                                        recordDetectedStream(reqUrl, currentPageTitle, currentPageUrl, 0.0)
                                     }
                                 }
                                 return null
@@ -418,104 +599,167 @@ fun BrowserScreen(
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Bottom Floating Video Detection Banner / Honest Tip
-            if (detectedStreams.isNotEmpty()) {
-                val primary = detectedStreams.first()
-                Card(
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)),
-                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .padding(12.dp)
-                        .testTag("browser_detected_card")
-                ) {
-                    Row(
+            // Bottom Overlay Stack: Live Translated Subtitles + Optional Studio Player Pill
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                if (liveState.whisperMissing) {
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            .clickable { onNavigateToModels() }
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "${strings.browserDetectedCount} (${detectedStreams.size})",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = primary.title,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (detectedStreams.size > 1) {
-                            IconButton(
-                                onClick = { showStreamPicker = true },
-                                modifier = Modifier.testTag("browser_stream_list_btn")
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.List, contentDescription = strings.browserChooseStreamTitle)
-                            }
-                        }
-                        Button(
-                            onClick = { launchTranslatorForStream(primary) },
-                            modifier = Modifier.testTag("browser_translate_now_btn")
-                        ) {
-                            Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                            Spacer(Modifier.width(4.dp))
-                            Text(strings.browserTranslateNowBtn, maxLines = 1)
-                        }
-                    }
-                }
-            } else if (hasBlobStream) {
-                Card(
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.94f)),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .padding(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Filled.WarningAmber, contentDescription = null, tint = MaterialTheme.colorScheme.error)
                         Text(
-                            text = strings.browserBlobNotice,
-                            style = MaterialTheme.typography.bodySmall,
+                            text = strings.whisperMissingAction,
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.padding(12.dp)
                         )
                     }
+                } else if (liveState.isCapturing || liveState.translatedText.isNotBlank()) {
+                    val subStyle = preferences.subtitleStyle
+                    val bgColor = Color(subStyle.backgroundColorArgb).copy(alpha = subStyle.backgroundAlpha.coerceAtLeast(0.75f))
+                    val txtColor = Color(subStyle.textColorArgb)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(bgColor)
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .testTag("browser_live_subtitle_overlay")
+                    ) {
+                        if (liveState.translatedText.isNotBlank()) {
+                            val rtl = liveState.translatedText.any { Character.UnicodeBlock.of(it) == Character.UnicodeBlock.ARABIC }
+                            CompositionLocalProvider(
+                                LocalLayoutDirection provides if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+                            ) {
+                                Text(
+                                    text = liveState.translatedText,
+                                    color = txtColor,
+                                    fontSize = subStyle.fontSizeSp.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center,
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        shadow = Shadow(color = Color.Black, offset = Offset(1.5f, 1.5f), blurRadius = 3f)
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            if (subStyle.showBilingual &&
+                                liveState.originalText.isNotBlank() &&
+                                liveState.originalText != liveState.translatedText
+                            ) {
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = liveState.originalText,
+                                    color = txtColor.copy(alpha = 0.82f),
+                                    fontSize = (subStyle.fontSizeSp * 0.76f).sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.GraphicEq,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = strings.browserLiveListeningHint,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
                 }
-            } else {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(10.dp)
-                ) {
-                    Text(
-                        text = strings.browserNoVideoYetTip,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                    )
+
+                val nonAdStreams = detectedStreams.filter { !it.isLikelyAd }
+                if (nonAdStreams.isNotEmpty()) {
+                    val primary = nonAdStreams.first()
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("browser_detected_card")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${strings.browserDetectedCount} (${nonAdStreams.size})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = primary.title,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (nonAdStreams.size > 1) {
+                                IconButton(
+                                    onClick = { showStreamPicker = true },
+                                    modifier = Modifier.testTag("browser_stream_list_btn")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.List, contentDescription = strings.browserChooseStreamTitle)
+                                }
+                            }
+                            Button(
+                                onClick = { openStreamInStudio(primary) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("browser_translate_now_btn")
+                            ) {
+                                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(strings.browserOpenInPlayerBtn, maxLines = 1)
+                            }
+                        }
+                    }
+                } else if (!liveState.isCapturing) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                    ) {
+                        Text(
+                            text = strings.browserNoVideoYetTip,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        )
+                    }
                 }
             }
         }
     }
 
     if (showStreamPicker) {
+        val listToPick = detectedStreams.filter { !it.isLikelyAd }.ifEmpty { detectedStreams }
         AlertDialog(
             onDismissRequest = { showStreamPicker = false },
             title = { Text(strings.browserChooseStreamTitle) },
@@ -524,11 +768,11 @@ fun BrowserScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(vertical = 4.dp)
                 ) {
-                    items(detectedStreams) { stream ->
+                    items(listToPick) { stream ->
                         OutlinedButton(
                             onClick = {
                                 showStreamPicker = false
-                                launchTranslatorForStream(stream)
+                                openStreamInStudio(stream)
                             },
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp)
@@ -560,34 +804,34 @@ private const val VIDEO_DETECTOR_JS = """
 (function() {
   if (window.__osamaVideoHooked) return;
   window.__osamaVideoHooked = true;
-  function reportVideo(v, fromPlay) {
+  function reportVideo(v) {
     if (!v) return;
     var src = v.currentSrc || v.src || '';
     if (!src) {
       var s = v.querySelector('source');
       if (s) src = s.src || '';
     }
+    var dur = (typeof v.duration === 'number' && isFinite(v.duration)) ? v.duration : 0;
     if (src && window.OsamaBrowser) {
-      window.OsamaBrowser.onMediaSource(src, document.title || '', !!fromPlay);
+      window.OsamaBrowser.onMediaSource(src, document.title || '', dur);
     }
   }
   function scanAll() {
     var vids = document.querySelectorAll('video');
     for (var i = 0; i < vids.length; i++) {
-      reportVideo(vids[i], false);
+      reportVideo(vids[i]);
     }
   }
   document.addEventListener('play', function(e) {
-    if (e && e.target && e.target.tagName === 'VIDEO') {
-      reportVideo(e.target, true);
-    }
+    if (e && e.target && e.target.tagName === 'VIDEO') reportVideo(e.target);
   }, true);
   document.addEventListener('loadedmetadata', function(e) {
-    if (e && e.target && e.target.tagName === 'VIDEO') {
-      reportVideo(e.target, false);
-    }
+    if (e && e.target && e.target.tagName === 'VIDEO') reportVideo(e.target);
+  }, true);
+  document.addEventListener('durationchange', function(e) {
+    if (e && e.target && e.target.tagName === 'VIDEO') reportVideo(e.target);
   }, true);
   scanAll();
-  setInterval(scanAll, 2000);
+  setInterval(scanAll, 2500);
 })();
 """

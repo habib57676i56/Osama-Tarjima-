@@ -74,6 +74,8 @@ class ExampleUnitTest {
         assertTrue(StreamHeaderStore.isHlsUrl("https://cdn.example.com/live/index.m3u8?v=1"))
         assertFalse(StreamHeaderStore.isLikelyVideoStreamUrl("https://cdn.example.com/thumb.jpg"))
         assertFalse(StreamHeaderStore.isLikelyVideoStreamUrl("blob:https://example.com/1234"))
+        assertTrue(StreamHeaderStore.isLikelyAdUrl("https://googleads.g.doubleclick.net/pagead/ad.mp4"))
+        assertFalse(StreamHeaderStore.isLikelyVideoStreamUrl("https://googleads.g.doubleclick.net/pagead/ad.mp4"))
 
         val url = "https://cdn.example.com/clip.mp4"
         StreamHeaderStore.putHeaders(url, mapOf("Referer" to "https://example.com/", "Cookie" to "a=b"))

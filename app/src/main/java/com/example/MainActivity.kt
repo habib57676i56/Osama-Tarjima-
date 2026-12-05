@@ -99,6 +99,7 @@ fun OsamaTranslateApp(
     val glossaryEntries by viewModel.glossaryEntries.collectAsStateWithLifecycle()
     val modelStates by viewModel.modelStates.collectAsStateWithLifecycle()
     val pipelineStatus by viewModel.pipelineStatus.collectAsStateWithLifecycle()
+    val browserLiveState by viewModel.browserLiveState.collectAsStateWithLifecycle()
     val playbackPositionMs by viewModel.playbackPositionMs.collectAsStateWithLifecycle()
     val playbackDurationMs by viewModel.playbackDurationMs.collectAsStateWithLifecycle()
     val storageUsedBytes by viewModel.storageUsedBytes.collectAsStateWithLifecycle()
@@ -242,6 +243,14 @@ fun OsamaTranslateApp(
                             composable<BrowserRoute> {
                                 BrowserScreen(
                                     strings = strings,
+                                    preferences = preferences,
+                                    liveState = browserLiveState,
+                                    isWhisperReady = viewModel.isWhisperReady(),
+                                    onTargetLanguageChange = viewModel::setTargetLanguage,
+                                    onToggleBrowserDubbing = viewModel::setBrowserDubbingEnabled,
+                                    onStartMicFallback = viewModel::startBrowserMicFallback,
+                                    onStopLiveTranslation = viewModel::stopBrowserLiveTranslation,
+                                    onNavigateToModels = { navigateTopLevel(ModelsRoute) },
                                     onOpenBrowserVideo = { url, title, headers ->
                                         viewModel.openBrowserVideo(url, title, headers)
                                         navigateTopLevel(StudioRoute)

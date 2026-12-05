@@ -23,6 +23,8 @@ import com.example.data.local.SubtitleSegmentEntity
 import com.example.data.local.VideoItemEntity
 import com.example.data.local.VideoRepository
 import com.example.engine.AudioExtractorEngine
+import com.example.engine.BrowserAudioCaptureBus
+import com.example.engine.CaptureAudioMode
 import com.example.engine.ModelDownloadManager
 import com.example.engine.OfflineDubbingEngine
 import com.example.engine.OfflineTranslationEngine
@@ -52,8 +54,23 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+data class BrowserLiveTranslationState(
+    val isCapturing: Boolean = false,
+    val captureMode: CaptureAudioMode = CaptureAudioMode.NONE,
+    val isProcessing: Boolean = false,
+    val whisperMissing: Boolean = false,
+    val originalText: String = "",
+    val translatedText: String = "",
+    val detectedLangCode: String = "",
+    val dubbingEnabled: Boolean = false,
+    val errorMessage: String = ""
+)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -115,6 +132,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val modelStates: StateFlow<Map<String, ModelDownloadState>> = downloadManager.states
 
     val pipelineStatus: StateFlow<PipelineStatus> = pipeline.status
+
+    private val _browserLiveState = MutableStateFlow(BrowserLiveTranslationState())
+    val browserLiveState: StateFlow<BrowserLiveTranslationState> = _browserLiveState.asStateFlow()
+    private val browserTranslateMutex = Mutex()
 
     private val _selectedVideo = MutableStateFlow<VideoItemEntity?>(null)
     val selectedVideo: StateFlow<VideoItemEntity?> = _selectedVideo.asStateFlow()
@@ -209,6 +230,124 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 delay(250L)
             }
+        }
+
+        // Observe in-browser audio capture state
+        viewModelScope.launch {
+            combine(
+                BrowserAudioCaptureBus.isCapturing,
+                BrowserAudioCaptureBus.captureMode,
+                BrowserAudioCaptureBus.lastError
+            ) { capturing, mode, err ->
+                Triple(capturing, mode, err)
+            }.collect { (capturing, mode, err) ->
+                _browserLiveState.update {
+                    it.copy(
+                        isCapturing = capturing,
+                        captureMode = mode,
+                        errorMessage = err.orEmpty(),
+                        isProcessing = if (!capturing) false else it.isProcessing
+                    )
+                }
+            }
+        }
+
+        // Real-time Whisper + Offline Translate + Optional Dubbing for Browser audio chunks
+        viewModelScope.launch(Dispatchers.Default) {
+            BrowserAudioCaptureBus.audioChunks.collect { samples ->
+                browserTranslateMutex.withLock {
+                    processBrowserAudioChunk(samples)
+                }
+            }
+        }
+    }
+
+    private suspend fun processBrowserAudioChunk(samples: FloatArray) {
+        val prefs = preferences.value
+        if (whisperAsr.resolveInstalledSpec(prefs.whisperTier) == null) {
+            _browserLiveState.update { it.copy(whisperMissing = true, isProcessing = false) }
+            return
+        }
+
+        _browserLiveState.update { it.copy(whisperMissing = false, isProcessing = true, errorMessage = "") }
+        try {
+            val asr = whisperAsr.transcribe(
+                samples = samples,
+                sampleRate = 16000,
+                preferredTier = prefs.whisperTier,
+                sourceLanguage = prefs.sourceLanguage
+            )
+            if (asr.text.isBlank()) {
+                _browserLiveState.update { it.copy(isProcessing = false) }
+                return
+            }
+
+            val detectedLang = prefs.sourceLanguage.toTargetLanguageOrNull()
+                ?: translationEngine.detectLanguage(asr.text, asr.detectedLanguage)
+
+            val translated = translationEngine.translate(
+                text = asr.text,
+                sourceLang = detectedLang,
+                targetLang = prefs.targetLanguage,
+                rawUnfilteredMode = prefs.rawUnfilteredMode,
+                wifiOnly = prefs.wifiOnlyDownloads
+            )
+
+            _browserLiveState.update {
+                it.copy(
+                    isProcessing = false,
+                    originalText = asr.text,
+                    translatedText = translated,
+                    detectedLangCode = detectedLang.code
+                )
+            }
+
+            if (_browserLiveState.value.dubbingEnabled && translated.isNotBlank()) {
+                BrowserAudioCaptureBus.suppressCaptureForDubbing = true
+                try {
+                    dubbingEngine.speakDubbed(
+                        text = translated,
+                        targetLanguage = prefs.targetLanguage,
+                        voiceGender = prefs.voiceGender,
+                        volume = prefs.dubbingVolume,
+                        speed = prefs.dubbingSpeed,
+                        onDuckingChanged = {}
+                    )
+                    delay(200L)
+                } finally {
+                    BrowserAudioCaptureBus.suppressCaptureForDubbing = false
+                }
+            }
+        } catch (e: Exception) {
+            _browserLiveState.update {
+                it.copy(isProcessing = false, errorMessage = e.message ?: "Live translation error")
+            }
+        }
+    }
+
+    fun setBrowserDubbingEnabled(enabled: Boolean) {
+        _browserLiveState.update { it.copy(dubbingEnabled = enabled) }
+        if (!enabled) {
+            BrowserAudioCaptureBus.suppressCaptureForDubbing = false
+            dubbingEngine.stopSpeaking()
+        }
+    }
+
+    fun startBrowserMicFallback() {
+        BrowserAudioCaptureBus.startMicCapture()
+    }
+
+    fun stopBrowserLiveTranslation() {
+        BrowserAudioCaptureBus.suppressCaptureForDubbing = false
+        BrowserAudioCaptureBus.stopAll(getApplication())
+        dubbingEngine.stopSpeaking()
+        _browserLiveState.update {
+            it.copy(
+                isCapturing = false,
+                isProcessing = false,
+                originalText = "",
+                translatedText = ""
+            )
         }
     }
 

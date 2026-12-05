@@ -92,7 +92,14 @@ data class UiStrings(
     val browserTranslateNowBtn: String,
     val browserChooseStreamTitle: String,
     val browserNoVideoYetTip: String,
-    val browserBlobNotice: String,
+    val browserIncognitoLabel: String,
+    val browserIncognitoActiveBanner: String,
+    val browserLiveTranslateBtn: String,
+    val browserStopTranslateBtn: String,
+    val browserLiveListeningHint: String,
+    val browserDubbingChip: String,
+    val browserOpenInPlayerBtn: String,
+    val browserSkipAdTip: String,
     val browserQuickSitesLabel: String
 ) {
     fun sourceLabel(lang: SourceLanguage): String = when (lang) {
@@ -236,8 +243,15 @@ fun stringsFor(lang: AppUiLanguage): UiStrings = when (lang) {
         browserDetectedCount = "تم اكتشاف فيديو",
         browserTranslateNowBtn = "تشغيل وترجمة فورية",
         browserChooseStreamTitle = "روابط الفيديو المكتشفة في الصفحة",
-        browserNoVideoYetTip = "تصفّح أي موقع وشغّل الفيديو — سيتم التقاط الرابط وترجمته تلقائياً.",
-        browserBlobNotice = "هذا الموقع يستخدم بثاً مقسّماً/مشفراً (Blob) لا يسمح باستخراج المسار مباشرة؛ يمكنك تجربة موقع أو رابط MP4/M3U8 مباشر.",
+        browserNoVideoYetTip = "افتح أي موقع (بما فيها يوتيوب أو المتصفح الخفي) واضغط «ترجمة فورية هنا» لترجمة أي فيديو مباشرة.",
+        browserIncognitoLabel = "خفي",
+        browserIncognitoActiveBanner = "المتصفح الخفي مفعّل — بدون سجل أو ملفات ارتباط",
+        browserLiveTranslateBtn = "ترجمة فورية هنا",
+        browserStopTranslateBtn = "إيقاف الترجمة",
+        browserLiveListeningHint = "جاري الاستماع لصوت المتصفح وترجمة الفيلم مباشرة (يتجاهل الإعلانات ويعمل مع كل المواقع)...",
+        browserDubbingChip = "دبلجة",
+        browserOpenInPlayerBtn = "فتح في المشغل",
+        browserSkipAdTip = "تخطَّ الإعلان داخل الصفحة أو شغّل «ترجمة فورية هنا» لترجمة الفيلم مباشرة",
         browserQuickSitesLabel = "مواقع سريعة"
     ).apply { currentUiLang = AppUiLanguage.AR }
 
@@ -327,8 +341,15 @@ fun stringsFor(lang: AppUiLanguage): UiStrings = when (lang) {
         browserDetectedCount = "Video detected",
         browserTranslateNowBtn = "Play & Translate Now",
         browserChooseStreamTitle = "Detected Video Streams on Page",
-        browserNoVideoYetTip = "Browse any website and play a video — the stream will be captured for instant translation.",
-        browserBlobNotice = "This player uses an encrypted/segmented Blob stream that blocks direct extraction; try a site or direct MP4/M3U8 video.",
+        browserNoVideoYetTip = "Open any website (including YouTube or Incognito) and tap Live Translate to translate any playing video.",
+        browserIncognitoLabel = "Incognito",
+        browserIncognitoActiveBanner = "Incognito active — no history or cookies saved",
+        browserLiveTranslateBtn = "Live Translate",
+        browserStopTranslateBtn = "Stop",
+        browserLiveListeningHint = "Translating live browser audio (works with YouTube, Incognito, and past pre-roll ads)...",
+        browserDubbingChip = "Dub",
+        browserOpenInPlayerBtn = "Open Player",
+        browserSkipAdTip = "Skip any page ad or keep Live Translate running to translate the movie",
         browserQuickSitesLabel = "Quick Sites"
     ).apply { currentUiLang = AppUiLanguage.EN }
 
@@ -418,8 +439,15 @@ fun stringsFor(lang: AppUiLanguage): UiStrings = when (lang) {
         browserDetectedCount = "Найдено видео",
         browserTranslateNowBtn = "Смотреть с переводом",
         browserChooseStreamTitle = "Найденные видеопотоки",
-        browserNoVideoYetTip = "Откройте любой сайт и запустите видео — поток перехватится для мгновенного перевода.",
-        browserBlobNotice = "Этот плеер использует защищенный Blob-поток без прямой ссылки; попробуйте сайт с обычным MP4/M3U8 видео.",
+        browserNoVideoYetTip = "Откройте любой сайт (включая YouTube или Инкогнито) и нажмите «Живой перевод».",
+        browserIncognitoLabel = "Инкогнито",
+        browserIncognitoActiveBanner = "Режим инкогнито — история и cookies не сохраняются",
+        browserLiveTranslateBtn = "Живой перевод",
+        browserStopTranslateBtn = "Стоп",
+        browserLiveListeningHint = "Переводим звук браузера в реальном времени (работает на YouTube, в Инкогнито и после рекламы)...",
+        browserDubbingChip = "Озвучка",
+        browserOpenInPlayerBtn = "В плеер",
+        browserSkipAdTip = "Пропустите рекламу на странице или включите «Живой перевод»",
         browserQuickSitesLabel = "Быстрые сайты"
     ).apply { currentUiLang = AppUiLanguage.RU }
 }
