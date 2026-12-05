@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.VideoLibrary
@@ -43,6 +45,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.ui.screens.BrowserScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.ModelsScreen
 import com.example.ui.screens.SettingsScreen
@@ -54,6 +57,9 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 object LibraryRoute
+
+@Serializable
+object BrowserRoute
 
 @Serializable
 object StudioRoute
@@ -110,6 +116,13 @@ fun OsamaTranslateApp(
             selectedIcon = Icons.Filled.VideoLibrary,
             unselectedIcon = Icons.Outlined.VideoLibrary,
             testTag = "nav_library"
+        ),
+        NavDestinationItem(
+            route = BrowserRoute,
+            label = strings.navBrowser,
+            selectedIcon = Icons.Filled.Language,
+            unselectedIcon = Icons.Outlined.Language,
+            testTag = "nav_browser"
         ),
         NavDestinationItem(
             route = StudioRoute,
@@ -223,6 +236,16 @@ fun OsamaTranslateApp(
                                     },
                                     onDeleteVideo = viewModel::deleteVideo,
                                     onNavigateToModels = { navigateTopLevel(ModelsRoute) }
+                                )
+                            }
+
+                            composable<BrowserRoute> {
+                                BrowserScreen(
+                                    strings = strings,
+                                    onOpenBrowserVideo = { url, title, headers ->
+                                        viewModel.openBrowserVideo(url, title, headers)
+                                        navigateTopLevel(StudioRoute)
+                                    }
                                 )
                             }
 

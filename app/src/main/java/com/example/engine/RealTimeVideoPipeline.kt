@@ -43,6 +43,7 @@ class RealTimeVideoPipeline(
     private var batchJob: Job? = null
     private var dubJob: Job? = null
     private var lastSpokenWindowKey: String? = null
+    private var lastFailedWindowKey: String? = null
 
     fun resetForVideo(videoId: Long, targetLangCode: String, existingSegments: List<SubtitleSegmentEntity>) {
         stopAll()
@@ -51,6 +52,7 @@ class RealTimeVideoPipeline(
             processedWindowKeys.add(windowKey(videoId, seg.startMs, targetLangCode))
         }
         lastSpokenWindowKey = null
+        lastFailedWindowKey = null
         _status.value = PipelineStatus(
             phase = EnginePhase.IDLE,
             processedWindows = existingSegments.size
@@ -80,7 +82,11 @@ class RealTimeVideoPipeline(
         }
 
         if (!_status.value.isLiveMode || _status.value.isBatchRunning) return
-        if (!isPlaying && processedWindowKeys.contains(windowKey(video.id, alignWindowStart(positionMs), prefs.targetLanguage.code))) {
+        val currentWinKey = windowKey(video.id, alignWindowStart(positionMs), prefs.targetLanguage.code)
+        if (!isPlaying && processedWindowKeys.contains(currentWinKey)) {
+            return
+        }
+        if (lastFailedWindowKey == currentWinKey && _status.value.phase == EnginePhase.ERROR) {
             return
         }
 
@@ -98,6 +104,7 @@ class RealTimeVideoPipeline(
         prefs: AppPreferences
     ) {
         lastSpokenWindowKey = null
+        lastFailedWindowKey = null
         dubJob?.cancel()
         dubbingEngine.stopSpeaking()
         _isDucking.value = false
@@ -210,6 +217,17 @@ class RealTimeVideoPipeline(
                 startMs = startMs,
                 durationMs = (endMs - startMs).coerceAtLeast(1000L)
             )
+
+            if (chunk.extractionFailed) {
+                lastFailedWindowKey = key
+                _status.update {
+                    it.copy(
+                        phase = EnginePhase.ERROR,
+                        message = "STREAM_AUDIO_FAILED"
+                    )
+                }
+                return
+            }
 
             if (chunk.isSilent) {
                 processedWindowKeys.add(key)

@@ -8,6 +8,7 @@ import com.example.model.TargetLanguage
 data class UiStrings(
     val appName: String,
     val navLibrary: String,
+    val navBrowser: String,
     val navStudio: String,
     val navModels: String,
     val navSettings: String,
@@ -83,7 +84,16 @@ data class UiStrings(
     val honestInfoBody: String,
     val srtExportedMsg: String,
     val invalidUrlMsg: String,
-    val whisperMissingAction: String
+    val whisperMissingAction: String,
+    val streamAudioFailedMsg: String,
+    val browserUrlHint: String,
+    val browserAutoTranslateOnPlay: String,
+    val browserDetectedCount: String,
+    val browserTranslateNowBtn: String,
+    val browserChooseStreamTitle: String,
+    val browserNoVideoYetTip: String,
+    val browserBlobNotice: String,
+    val browserQuickSitesLabel: String
 ) {
     fun sourceLabel(lang: SourceLanguage): String = when (lang) {
         SourceLanguage.AUTO -> autoDetect
@@ -125,10 +135,10 @@ data class UiStrings(
             AppUiLanguage.EN -> "Subtitles synced"
             AppUiLanguage.RU -> "Субтитры синхронизированы"
         }
-        EnginePhase.ERROR -> if (rawMessage == "WHISPER_NOT_INSTALLED") {
-            whisperMissingAction
-        } else {
-            rawMessage.ifBlank {
+        EnginePhase.ERROR -> when (rawMessage) {
+            "WHISPER_NOT_INSTALLED" -> whisperMissingAction
+            "STREAM_AUDIO_FAILED" -> streamAudioFailedMsg
+            else -> rawMessage.ifBlank {
                 when (currentUiLang) {
                     AppUiLanguage.AR -> "حدث خطأ في المعالجة"
                     AppUiLanguage.EN -> "Processing error"
@@ -143,6 +153,7 @@ fun stringsFor(lang: AppUiLanguage): UiStrings = when (lang) {
     AppUiLanguage.AR -> UiStrings(
         appName = "OSAMA TRANSLATE",
         navLibrary = "المكتبة",
+        navBrowser = "المتصفح",
         navStudio = "المشغل",
         navModels = "النماذج",
         navSettings = "الإعدادات",
@@ -218,12 +229,22 @@ fun stringsFor(lang: AppUiLanguage): UiStrings = when (lang) {
         honestInfoBody = "• يعمل بالكامل بدون مفاتيح API أو حسابات سحابية.\n• التعرف على الكلام: Sherpa-ONNX Whisper.\n• استخراج الصوت: FFmpegKit + MediaCodec.\n• الترجمة: حزم ML Kit المحلية (تُحمّل مرة واحدة ~30MB لكل لغة، ثم تعمل دون إنترنت).\n• الدبلجة: أصوات Piper VITS العصبية + صوت النظام.",
         srtExportedMsg = "تم حفظ ملف الترجمة SRT بنجاح",
         invalidUrlMsg = "يرجى إدخال رابط يبدأ بـ http:// أو https://",
-        whisperMissingAction = "نموذج Whisper غير مثبت — افتح تبويب النماذج لتنزيله"
+        whisperMissingAction = "نموذج Whisper غير مثبت — افتح تبويب النماذج لتنزيله",
+        streamAudioFailedMsg = "تعذر استخراج الصوت من هذا الرابط (قد يكون محمياً أو غير مباشر) — جرّب فتح الموقع عبر المتصفح",
+        browserUrlHint = "أدخل رابط الموقع أو ابحث هنا...",
+        browserAutoTranslateOnPlay = "ترجمة فورية عند تشغيل الفيديو",
+        browserDetectedCount = "تم اكتشاف فيديو",
+        browserTranslateNowBtn = "تشغيل وترجمة فورية",
+        browserChooseStreamTitle = "روابط الفيديو المكتشفة في الصفحة",
+        browserNoVideoYetTip = "تصفّح أي موقع وشغّل الفيديو — سيتم التقاط الرابط وترجمته تلقائياً.",
+        browserBlobNotice = "هذا الموقع يستخدم بثاً مقسّماً/مشفراً (Blob) لا يسمح باستخراج المسار مباشرة؛ يمكنك تجربة موقع أو رابط MP4/M3U8 مباشر.",
+        browserQuickSitesLabel = "مواقع سريعة"
     ).apply { currentUiLang = AppUiLanguage.AR }
 
     AppUiLanguage.EN -> UiStrings(
         appName = "OSAMA TRANSLATE",
         navLibrary = "Library",
+        navBrowser = "Browser",
         navStudio = "Studio",
         navModels = "Models",
         navSettings = "Settings",
@@ -299,12 +320,22 @@ fun stringsFor(lang: AppUiLanguage): UiStrings = when (lang) {
         honestInfoBody = "• Runs locally with zero API keys, accounts, or paid servers.\n• Speech Recognition: Sherpa-ONNX Whisper.\n• Audio Processing: FFmpegKit + MediaCodec.\n• Translation: ML Kit on-device packs (~30MB per language downloaded once, then 100% offline).\n• Dubbing: Piper VITS neural voices + Android System TTS fallback.",
         srtExportedMsg = "SRT subtitles exported successfully",
         invalidUrlMsg = "Please enter a URL starting with http:// or https://",
-        whisperMissingAction = "Whisper model missing — open Models tab to download"
+        whisperMissingAction = "Whisper model missing — open Models tab to download",
+        streamAudioFailedMsg = "Could not extract audio from this URL — try opening the site in Browser tab",
+        browserUrlHint = "Enter website URL or search...",
+        browserAutoTranslateOnPlay = "Instant translate on video play",
+        browserDetectedCount = "Video detected",
+        browserTranslateNowBtn = "Play & Translate Now",
+        browserChooseStreamTitle = "Detected Video Streams on Page",
+        browserNoVideoYetTip = "Browse any website and play a video — the stream will be captured for instant translation.",
+        browserBlobNotice = "This player uses an encrypted/segmented Blob stream that blocks direct extraction; try a site or direct MP4/M3U8 video.",
+        browserQuickSitesLabel = "Quick Sites"
     ).apply { currentUiLang = AppUiLanguage.EN }
 
     AppUiLanguage.RU -> UiStrings(
         appName = "OSAMA TRANSLATE",
         navLibrary = "Библиотека",
+        navBrowser = "Браузер",
         navStudio = "Студия",
         navModels = "Модели",
         navSettings = "Настройки",
@@ -380,6 +411,15 @@ fun stringsFor(lang: AppUiLanguage): UiStrings = when (lang) {
         honestInfoBody = "• Работает локально без API-ключей и аккаунтов.\n• Речь: Sherpa-ONNX Whisper.\n• Аудио: FFmpegKit + MediaCodec.\n• Перевод: ML Kit (~30 МБ на язык, загружается 1 раз, затем офлайн).\n• Озвучка: Piper VITS + системный TTS.",
         srtExportedMsg = "Субтитры SRT сохранены",
         invalidUrlMsg = "Введите URL, начинающийся с http:// или https://",
-        whisperMissingAction = "Модель Whisper не установлена — скачайте во вкладке Модели"
+        whisperMissingAction = "Модель Whisper не установлена — скачайте во вкладке Модели",
+        streamAudioFailedMsg = "Не удалось извлечь аудио по этой ссылке — попробуйте открыть сайт во вкладке Браузер",
+        browserUrlHint = "Введите адрес сайта или поиск...",
+        browserAutoTranslateOnPlay = "Мгновенный перевод при запуске видео",
+        browserDetectedCount = "Найдено видео",
+        browserTranslateNowBtn = "Смотреть с переводом",
+        browserChooseStreamTitle = "Найденные видеопотоки",
+        browserNoVideoYetTip = "Откройте любой сайт и запустите видео — поток перехватится для мгновенного перевода.",
+        browserBlobNotice = "Этот плеер использует защищенный Blob-поток без прямой ссылки; попробуйте сайт с обычным MP4/M3U8 видео.",
+        browserQuickSitesLabel = "Быстрые сайты"
     ).apply { currentUiLang = AppUiLanguage.RU }
 }

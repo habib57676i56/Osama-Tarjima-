@@ -5,11 +5,17 @@ import android.app.Application
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.annotation.OptIn
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.example.data.local.AppDatabase
 import com.example.data.local.CustomGlossaryEntity
 import com.example.data.local.PreferencesRepository
@@ -22,6 +28,7 @@ import com.example.engine.OfflineDubbingEngine
 import com.example.engine.OfflineTranslationEngine
 import com.example.engine.RealTimeVideoPipeline
 import com.example.engine.SrtExporter
+import com.example.engine.StreamHeaderStore
 import com.example.engine.WhisperAsrEngine
 import com.example.model.AiModelSpec
 import com.example.model.AppPreferences
@@ -74,7 +81,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         scope = viewModelScope
     )
 
-    val exoPlayer: ExoPlayer = ExoPlayer.Builder(application).build()
+    @OptIn(UnstableApi::class)
+    val exoPlayer: ExoPlayer = run {
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setUserAgent(StreamHeaderStore.DEFAULT_USER_AGENT)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(25_000)
+        val upstreamFactory = DefaultDataSource.Factory(application, httpFactory)
+        val resolvingFactory = ResolvingDataSource.Factory(upstreamFactory) { dataSpec ->
+            val scheme = dataSpec.uri.scheme
+            if (scheme.equals("http", ignoreCase = true) || scheme.equals("https", ignoreCase = true)) {
+                val headers = StreamHeaderStore.getHeaders(dataSpec.uri.toString())
+                dataSpec.withAdditionalHeaders(headers)
+            } else {
+                dataSpec
+            }
+        }
+        ExoPlayer.Builder(application)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(resolvingFactory))
+            .build()
+    }
 
     val preferences: StateFlow<AppPreferences> = preferencesRepo.preferences
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppPreferences())
@@ -219,6 +246,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             loadVideoInPlayer(item)
         }
+    }
+
+    fun openBrowserVideo(url: String, customTitle: String, headers: Map<String, String>) {
+        StreamHeaderStore.putHeaders(url.trim(), headers)
+        openOnlineUrl(url, customTitle)
     }
 
     fun selectVideo(video: VideoItemEntity) {

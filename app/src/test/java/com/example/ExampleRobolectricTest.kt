@@ -56,6 +56,10 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("pick_gallery_video_button").assertIsDisplayed()
         composeRule.onNodeWithTag("pick_mkv_file_button").assertIsDisplayed()
 
+        composeRule.onNodeWithTag("nav_browser").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("browser_url_input").assertIsDisplayed()
+
         composeRule.onNodeWithTag("nav_models").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("model_card_whisper-tiny").assertIsDisplayed()

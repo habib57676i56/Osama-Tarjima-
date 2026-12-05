@@ -11,30 +11,58 @@ import com.arthenica.ffmpegkit.FFmpegKitConfig
 import com.arthenica.ffmpegkit.ReturnCode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
 data class ExtractedAudioChunk(
     val samples: FloatArray,
     val sampleRate: Int = 16000,
-    val rmsEnergy: Float = 0f
+    val rmsEnergy: Float = 0f,
+    val extractionFailed: Boolean = false
 ) {
-    val isSilent: Boolean get() = samples.isEmpty() || rmsEnergy < 0.0035f
+    val isSilent: Boolean get() = !extractionFailed && (samples.isEmpty() || rmsEnergy < 0.0035f)
 }
 
 class AudioExtractorEngine(private val context: Context) {
 
     private val workDir: File = File(context.cacheDir, "audio_chunks").apply { mkdirs() }
 
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
     suspend fun extractWindow16kMono(
         mediaUriString: String,
         startMs: Long,
         durationMs: Long
     ): ExtractedAudioChunk = withContext(Dispatchers.IO) {
+        val uri = Uri.parse(mediaUriString)
+        val isRemote = uri.scheme.equals("http", ignoreCase = true) ||
+            uri.scheme.equals("https", ignoreCase = true)
+
+        if (isRemote) {
+            return@withContext extractRemoteWindow16kMono(mediaUriString, startMs, durationMs)
+        }
+
         val outWav = File(workDir, "chunk_${startMs}_${System.nanoTime()}.wav")
         try {
             val ffmpegSuccess = extractWithFfmpeg(mediaUriString, startMs, durationMs, outWav)
@@ -43,22 +71,363 @@ class AudioExtractorEngine(private val context: Context) {
                 return@withContext ExtractedAudioChunk(
                     samples = samples,
                     sampleRate = 16000,
-                    rmsEnergy = computeRms(samples)
+                    rmsEnergy = computeRms(samples),
+                    extractionFailed = false
                 )
             }
 
             // Fallback to native Android MediaExtractor + MediaCodec for local MP4/M4A/content URIs
-            val fallbackSamples = extractWithMediaCodec(mediaUriString, startMs, durationMs)
+            val fallbackSamples = extractWithMediaCodecLocal(uri, startMs, durationMs)
             ExtractedAudioChunk(
                 samples = fallbackSamples,
                 sampleRate = 16000,
-                rmsEnergy = computeRms(fallbackSamples)
+                rmsEnergy = computeRms(fallbackSamples),
+                extractionFailed = false
             )
         } catch (e: Exception) {
             Log.e("AudioExtractorEngine", "Audio extraction error at $startMs ms", e)
-            ExtractedAudioChunk(FloatArray(0), 16000, 0f)
+            ExtractedAudioChunk(FloatArray(0), 16000, 0f, extractionFailed = false)
         } finally {
             outWav.delete()
+        }
+    }
+
+    private fun extractRemoteWindow16kMono(
+        mediaUrl: String,
+        startMs: Long,
+        durationMs: Long
+    ): ExtractedAudioChunk {
+        val headers = StreamHeaderStore.getHeaders(mediaUrl)
+        val outWav = File(workDir, "remote_${startMs}_${System.nanoTime()}.wav")
+        try {
+            // 1. HLS (.m3u8) segment extraction via OkHttp + local FFmpegKit
+            if (StreamHeaderStore.isHlsUrl(mediaUrl)) {
+                val hlsOk = extractFromHls(mediaUrl, headers, startMs, durationMs, outWav)
+                if (hlsOk && outWav.exists() && outWav.length() > 44) {
+                    val samples = readWavToFloatArray(outWav)
+                    if (samples.isNotEmpty()) {
+                        return ExtractedAudioChunk(samples, 16000, computeRms(samples), extractionFailed = false)
+                    }
+                }
+            }
+
+            // 2. Native Android MediaExtractor over HTTPS/HTTP (supports TLS, Range seek, redirects, headers)
+            val codecSamples = extractWithMediaCodecRemote(mediaUrl, headers, startMs, durationMs)
+            if (codecSamples.isNotEmpty()) {
+                return ExtractedAudioChunk(codecSamples, 16000, computeRms(codecSamples), extractionFailed = false)
+            }
+
+            // 3. Check if non-.m3u8 URL actually returned an HLS playlist
+            if (!StreamHeaderStore.isHlsUrl(mediaUrl) && looksLikeHlsResponse(mediaUrl, headers)) {
+                val hlsOk = extractFromHls(mediaUrl, headers, startMs, durationMs, outWav)
+                if (hlsOk && outWav.exists() && outWav.length() > 44) {
+                    val samples = readWavToFloatArray(outWav)
+                    if (samples.isNotEmpty()) {
+                        return ExtractedAudioChunk(samples, 16000, computeRms(samples), extractionFailed = false)
+                    }
+                }
+            }
+
+            // 4. Local OkHttp HTTP-to-HTTPS loopback proxy + FFmpegKit (handles MKV/WebM/Opus/AC3 over HTTPS)
+            val proxyOk = extractWithLoopbackProxyAndFfmpeg(mediaUrl, headers, startMs, durationMs, outWav)
+            if (proxyOk && outWav.exists() && outWav.length() > 44) {
+                val samples = readWavToFloatArray(outWav)
+                if (samples.isNotEmpty()) {
+                    return ExtractedAudioChunk(samples, 16000, computeRms(samples), extractionFailed = false)
+                }
+            }
+
+            Log.w("AudioExtractorEngine", "All remote extraction strategies returned empty for $mediaUrl at $startMs ms")
+            return ExtractedAudioChunk(FloatArray(0), 16000, 0f, extractionFailed = true)
+        } catch (e: Exception) {
+            Log.e("AudioExtractorEngine", "Remote extraction failed at $startMs ms", e)
+            return ExtractedAudioChunk(FloatArray(0), 16000, 0f, extractionFailed = true)
+        } finally {
+            outWav.delete()
+        }
+    }
+
+    private fun looksLikeHlsResponse(url: String, headers: Map<String, String>): Boolean {
+        return try {
+            val req = Request.Builder()
+                .url(url)
+                .apply { headers.forEach { (k, v) -> header(k, v) } }
+                .header("Range", "bytes=0-511")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val ct = resp.header("Content-Type")?.lowercase(Locale.US) ?: ""
+                if (ct.contains("mpegurl") || ct.contains("x-mpegurl")) return@use true
+                val bodyPreview = resp.body?.string()?.take(256) ?: ""
+                bodyPreview.trimStart().startsWith("#EXTM3U")
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun extractFromHls(
+        playlistUrl: String,
+        headers: Map<String, String>,
+        startMs: Long,
+        durationMs: Long,
+        outWav: File
+    ): Boolean {
+        val tempClip = File(workDir, "hls_${startMs}_${System.nanoTime()}.ts")
+        try {
+            val (mediaPlaylistUrl, playlistText) = resolveHlsMediaPlaylist(playlistUrl, headers) ?: return false
+            val baseHttpUrl = mediaPlaylistUrl.toHttpUrlOrNull() ?: return false
+
+            var initMapUrl: String? = null
+            var currentExtInfSec = 0.0
+            var timelineMs = 0.0
+            data class HlsSeg(val url: String, val startMs: Long, val endMs: Long)
+            val segments = mutableListOf<HlsSeg>()
+
+            for (rawLine in playlistText.lineSequence()) {
+                val line = rawLine.trim()
+                if (line.isEmpty()) continue
+                if (line.startsWith("#EXT-X-MAP:", ignoreCase = true)) {
+                    val uriMatch = Regex("""URI="([^"]+)"""").find(line)
+                    val rel = uriMatch?.groupValues?.getOrNull(1)
+                    if (rel != null) {
+                        initMapUrl = baseHttpUrl.resolve(rel)?.toString()
+                    }
+                } else if (line.startsWith("#EXTINF:", ignoreCase = true)) {
+                    val durStr = line.substringAfter(":").substringBefore(",").trim()
+                    currentExtInfSec = durStr.toDoubleOrNull() ?: 4.0
+                } else if (!line.startsWith("#")) {
+                    val segUrl = baseHttpUrl.resolve(line)?.toString() ?: continue
+                    val segStart = timelineMs.toLong()
+                    val segDurMs = (currentExtInfSec * 1000.0).toLong().coerceAtLeast(1000L)
+                    val segEnd = segStart + segDurMs
+                    segments.add(HlsSeg(segUrl, segStart, segEnd))
+                    timelineMs += segDurMs
+                }
+            }
+
+            if (segments.isEmpty()) return false
+
+            val reqEndMs = startMs + durationMs
+            var selected = segments.filter { it.endMs > startMs && it.startMs < reqEndMs }
+            if (selected.isEmpty()) {
+                // Live sliding window playlists start from current live edge rather than 0
+                selected = segments.take(2)
+            }
+
+            val firstSegStartMs = selected.first().startMs
+            FileOutputStream(tempClip).use { fos ->
+                if (initMapUrl != null) {
+                    downloadUrlToStream(initMapUrl, headers, fos)
+                }
+                for (seg in selected.take(4)) {
+                    downloadUrlToStream(seg.url, headers, fos)
+                }
+            }
+
+            if (!tempClip.exists() || tempClip.length() < 256) return false
+
+            val relStartSec = if (startMs >= firstSegStartMs) {
+                (startMs - firstSegStartMs) / 1000.0
+            } else {
+                0.0
+            }
+            val startStr = String.format(Locale.US, "%.3f", relStartSec)
+            val durStr = String.format(Locale.US, "%.3f", durationMs / 1000.0)
+            val cmd = "-y -ss $startStr -t $durStr -i \"${tempClip.absolutePath}\" -vn -acodec pcm_s16le -ar 16000 -ac 1 -f wav \"${outWav.absolutePath}\""
+            val session = FFmpegKit.execute(cmd)
+            return ReturnCode.isSuccess(session.returnCode) && outWav.exists() && outWav.length() > 44
+        } catch (e: Exception) {
+            Log.w("AudioExtractorEngine", "HLS extraction failed", e)
+            return false
+        } finally {
+            tempClip.delete()
+        }
+    }
+
+    private fun resolveHlsMediaPlaylist(
+        url: String,
+        headers: Map<String, String>,
+        depth: Int = 0
+    ): Pair<String, String>? {
+        if (depth > 3) return null
+        val text = fetchText(url, headers) ?: return null
+        if (!text.contains("#EXT-X-STREAM-INF")) {
+            return url to text
+        }
+
+        val base = url.toHttpUrlOrNull() ?: return null
+        // Prefer separate audio rendition if present in master playlist
+        for (line in text.lineSequence()) {
+            val trimmed = line.trim()
+            if (trimmed.startsWith("#EXT-X-MEDIA:") && trimmed.contains("TYPE=AUDIO")) {
+                val audioUri = Regex("""URI="([^"]+)"""").find(trimmed)?.groupValues?.getOrNull(1)
+                if (audioUri != null) {
+                    val resolved = base.resolve(audioUri)?.toString()
+                    if (resolved != null) {
+                        val sub = resolveHlsMediaPlaylist(resolved, headers, depth + 1)
+                        if (sub != null) return sub
+                    }
+                }
+            }
+        }
+
+        // Otherwise choose lowest-bandwidth variant for fast audio extraction
+        var bestUrl: String? = null
+        var bestBw = Long.MAX_VALUE
+        var pendingBw: Long? = null
+        for (line in text.lineSequence()) {
+            val trimmed = line.trim()
+            if (trimmed.startsWith("#EXT-X-STREAM-INF:")) {
+                pendingBw = Regex("""BANDWIDTH=(\d+)""").find(trimmed)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 1_000_000L
+            } else if (!trimmed.startsWith("#") && trimmed.isNotEmpty() && pendingBw != null) {
+                if (pendingBw < bestBw) {
+                    bestBw = pendingBw
+                    bestUrl = base.resolve(trimmed)?.toString()
+                }
+                pendingBw = null
+            }
+        }
+
+        val target = bestUrl ?: return null
+        return resolveHlsMediaPlaylist(target, headers, depth + 1)
+    }
+
+    private fun fetchText(url: String, headers: Map<String, String>): String? {
+        val req = Request.Builder()
+            .url(url)
+            .apply { headers.forEach { (k, v) -> header(k, v) } }
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            return resp.body?.string()
+        }
+    }
+
+    private fun downloadUrlToStream(url: String, headers: Map<String, String>, out: FileOutputStream) {
+        val req = Request.Builder()
+            .url(url)
+            .apply { headers.forEach { (k, v) -> header(k, v) } }
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return
+            resp.body?.byteStream()?.use { input ->
+                input.copyTo(out, bufferSize = 16384)
+            }
+        }
+    }
+
+    private fun extractWithLoopbackProxyAndFfmpeg(
+        mediaUrl: String,
+        headers: Map<String, String>,
+        startMs: Long,
+        durationMs: Long,
+        outWav: File
+    ): Boolean {
+        var serverSocket: ServerSocket? = null
+        val stopped = AtomicBoolean(false)
+        var proxyThread: Thread? = null
+        try {
+            serverSocket = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).apply {
+                soTimeout = 1000
+            }
+            val port = serverSocket.localPort
+            val activeCalls = java.util.Collections.synchronizedList(mutableListOf<Call>())
+
+            proxyThread = Thread {
+                while (!stopped.get()) {
+                    val client: Socket = try {
+                        serverSocket.accept()
+                    } catch (_: Exception) {
+                        continue
+                    }
+                    Thread {
+                        handleProxyConnection(client, mediaUrl, headers, activeCalls)
+                    }.apply { isDaemon = true }.start()
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+
+            val startSec = String.format(Locale.US, "%.3f", startMs / 1000.0)
+            val durSec = String.format(Locale.US, "%.3f", durationMs / 1000.0)
+            val escapedOutput = outWav.absolutePath.replace("\"", "\\\"")
+            val cmd = "-y -ss $startSec -t $durSec -i \"http://127.0.0.1:$port/stream\" -vn -acodec pcm_s16le -ar 16000 -ac 1 -f wav \"$escapedOutput\""
+            val session = FFmpegKit.execute(cmd)
+
+            synchronized(activeCalls) {
+                activeCalls.forEach { runCatching { it.cancel() } }
+            }
+            return ReturnCode.isSuccess(session.returnCode) && outWav.exists() && outWav.length() > 44
+        } catch (e: Exception) {
+            Log.w("AudioExtractorEngine", "Loopback proxy FFmpeg failed", e)
+            return false
+        } finally {
+            stopped.set(true)
+            runCatching { serverSocket?.close() }
+            runCatching { proxyThread?.join(500) }
+        }
+    }
+
+    private fun handleProxyConnection(
+        client: Socket,
+        mediaUrl: String,
+        headers: Map<String, String>,
+        activeCalls: MutableList<Call>
+    ) {
+        client.use { socket ->
+            try {
+                socket.soTimeout = 20000
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                val requestLine = reader.readLine() ?: return
+                val method = requestLine.substringBefore(" ").uppercase(Locale.US)
+                var rangeHeader: String? = null
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.isEmpty()) break
+                    if (line.startsWith("Range:", ignoreCase = true)) {
+                        rangeHeader = line.substringAfter(":").trim()
+                    }
+                }
+
+                val reqBuilder = Request.Builder().url(mediaUrl)
+                headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+                if (rangeHeader != null) {
+                    reqBuilder.header("Range", rangeHeader)
+                }
+                if (method == "HEAD") {
+                    reqBuilder.head()
+                }
+
+                val call = httpClient.newCall(reqBuilder.build())
+                activeCalls.add(call)
+                call.execute().use { resp ->
+                    val out = socket.getOutputStream()
+                    val statusLine = "HTTP/1.1 ${resp.code} ${resp.message.ifBlank { "OK" }}\r\n"
+                    val sb = StringBuilder(statusLine)
+                    resp.header("Content-Type")?.let { sb.append("Content-Type: $it\r\n") }
+                    resp.header("Content-Length")?.let { sb.append("Content-Length: $it\r\n") }
+                    resp.header("Content-Range")?.let { sb.append("Content-Range: $it\r\n") }
+                    sb.append("Accept-Ranges: ${resp.header("Accept-Ranges") ?: "bytes"}\r\n")
+                    sb.append("Connection: close\r\n\r\n")
+                    out.write(sb.toString().toByteArray(Charsets.US_ASCII))
+
+                    if (method != "HEAD") {
+                        val bodyStream = resp.body?.byteStream()
+                        if (bodyStream != null) {
+                            val buf = ByteArray(16384)
+                            while (true) {
+                                val n = bodyStream.read(buf)
+                                if (n <= 0) break
+                                out.write(buf, 0, n)
+                            }
+                        }
+                    }
+                    out.flush()
+                }
+            } catch (_: Exception) {
+                // Client (FFmpegKit) closed socket after reading moov/chunk — expected on seek
+            }
         }
     }
 
@@ -89,21 +458,48 @@ class AudioExtractorEngine(private val context: Context) {
         return ok
     }
 
-    private fun extractWithMediaCodec(
-        mediaUriString: String,
+    private fun extractWithMediaCodecLocal(
+        uri: Uri,
         startMs: Long,
         durationMs: Long
     ): FloatArray {
-        val uri = Uri.parse(mediaUriString)
-        if (uri.scheme == "http" || uri.scheme == "https") {
-            // Remote streams should use FFmpegKit; avoid blocking MediaExtractor on raw HTTP streams
-            return FloatArray(0)
-        }
-
         val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(context, uri, null)
+            decodeAudioFromExtractor(extractor, startMs, durationMs)
+        } catch (e: Exception) {
+            Log.w("AudioExtractorEngine", "Local MediaExtractor fallback failed", e)
+            FloatArray(0)
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
+    private fun extractWithMediaCodecRemote(
+        mediaUrl: String,
+        headers: Map<String, String>,
+        startMs: Long,
+        durationMs: Long
+    ): FloatArray {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(mediaUrl, headers)
+            decodeAudioFromExtractor(extractor, startMs, durationMs)
+        } catch (e: Exception) {
+            Log.w("AudioExtractorEngine", "Remote MediaExtractor failed for $mediaUrl: ${e.message}")
+            FloatArray(0)
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
+    private fun decodeAudioFromExtractor(
+        extractor: MediaExtractor,
+        startMs: Long,
+        durationMs: Long
+    ): FloatArray {
         var codec: MediaCodec? = null
         try {
-            extractor.setDataSource(context, uri, null)
             var audioTrackIndex = -1
             var audioFormat: MediaFormat? = null
             for (i in 0 until extractor.trackCount) {
@@ -121,8 +517,8 @@ class AudioExtractorEngine(private val context: Context) {
             extractor.seekTo(startMs * 1000L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
 
             val mime = audioFormat.getString(MediaFormat.KEY_MIME) ?: return FloatArray(0)
-            val srcSampleRate = audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-            val srcChannels = audioFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            var actualSampleRate = audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            var actualChannels = audioFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
 
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(audioFormat, null, null, 0)
@@ -133,8 +529,14 @@ class AudioExtractorEngine(private val context: Context) {
             var inputDone = false
             var outputDone = false
             val endUs = (startMs + durationMs) * 1000L
+            val loopStartMs = System.currentTimeMillis()
 
             while (!outputDone) {
+                if (System.currentTimeMillis() - loopStartMs > 18_000L) {
+                    Log.w("AudioExtractorEngine", "MediaCodec decode timeout at $startMs ms")
+                    break
+                }
+
                 if (!inputDone) {
                     val inIdx = codec.dequeueInputBuffer(5000)
                     if (inIdx >= 0) {
@@ -152,7 +554,15 @@ class AudioExtractorEngine(private val context: Context) {
                 }
 
                 val outIdx = codec.dequeueOutputBuffer(bufferInfo, 5000)
-                if (outIdx >= 0) {
+                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val outFmt = codec.outputFormat
+                    if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                        actualSampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    }
+                    if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                        actualChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    }
+                } else if (outIdx >= 0) {
                     val outBuf = codec.getOutputBuffer(outIdx)
                     if (outBuf != null && bufferInfo.size > 0 && bufferInfo.presentationTimeUs >= startMs * 1000L) {
                         val chunk = ByteArray(bufferInfo.size)
@@ -175,26 +585,25 @@ class AudioExtractorEngine(private val context: Context) {
             val shorts = ShortArray(shortCount)
             ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shorts)
 
-            val mono = if (srcChannels > 1) {
-                FloatArray(shortCount / srcChannels) { i ->
+            val mono = if (actualChannels > 1) {
+                FloatArray(shortCount / actualChannels) { i ->
                     var sum = 0f
-                    for (c in 0 until srcChannels) {
-                        sum += shorts[i * srcChannels + c] / 32768f
+                    for (c in 0 until actualChannels) {
+                        sum += shorts[i * actualChannels + c] / 32768f
                     }
-                    sum / srcChannels
+                    sum / actualChannels
                 }
             } else {
                 FloatArray(shortCount) { i -> shorts[i] / 32768f }
             }
 
-            return resampleLinear(mono, srcSampleRate, 16000)
+            return resampleLinear(mono, actualSampleRate, 16000)
         } finally {
             try {
                 codec?.stop()
                 codec?.release()
             } catch (_: Exception) {
             }
-            extractor.release()
         }
     }
 
@@ -202,7 +611,6 @@ class AudioExtractorEngine(private val context: Context) {
         val bytes = wavFile.readBytes()
         if (bytes.size <= 44) return FloatArray(0)
 
-        // Locate "data" subchunk safely instead of assuming fixed 44-byte header
         var offset = 12
         var dataStart = 44
         var dataSize = bytes.size - 44
