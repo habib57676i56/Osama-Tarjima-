@@ -4,12 +4,19 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBarDefaults
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Language
@@ -102,6 +109,8 @@ fun OsamaTranslateApp(
     val browserLiveState by viewModel.browserLiveState.collectAsStateWithLifecycle()
     val playbackPositionMs by viewModel.playbackPositionMs.collectAsStateWithLifecycle()
     val playbackDurationMs by viewModel.playbackDurationMs.collectAsStateWithLifecycle()
+    val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
+    val exportState by viewModel.exportState.collectAsStateWithLifecycle()
     val storageUsedBytes by viewModel.storageUsedBytes.collectAsStateWithLifecycle()
 
     val strings = stringsFor(preferences.uiLanguage)
@@ -168,21 +177,37 @@ fun OsamaTranslateApp(
                     contentWindowInsets = WindowInsets.safeDrawing,
                     bottomBar = {
                         if (!useNavRail) {
-                            NavigationBar {
-                                destinations.forEach { item ->
-                                    val selected = currentDestination?.hasRoute(item.route::class) == true
-                                    NavigationBarItem(
-                                        selected = selected,
-                                        onClick = { navigateTopLevel(item.route) },
-                                        icon = {
-                                            Icon(
-                                                imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                                contentDescription = item.label
-                                            )
-                                        },
-                                        label = { Text(item.label, maxLines = 1) },
-                                        modifier = Modifier.testTag(item.testTag)
-                                    )
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                HorizontalDivider(
+                                    thickness = 0.8.dp,
+                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                                )
+                                NavigationBar(
+                                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                                    tonalElevation = 4.dp
+                                ) {
+                                    destinations.forEach { item ->
+                                        val selected = currentDestination?.hasRoute(item.route::class) == true
+                                        NavigationBarItem(
+                                            selected = selected,
+                                            onClick = { navigateTopLevel(item.route) },
+                                            colors = NavigationBarItemDefaults.colors(
+                                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                                indicatorColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                            ),
+                                            icon = {
+                                                Icon(
+                                                    imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                                    contentDescription = item.label
+                                                )
+                                            },
+                                            label = { Text(item.label, maxLines = 1) },
+                                            modifier = Modifier.testTag(item.testTag)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -270,12 +295,15 @@ fun OsamaTranslateApp(
                                     pipelineStatus = pipelineStatus,
                                     playbackPositionMs = playbackPositionMs,
                                     playbackDurationMs = playbackDurationMs,
+                                    isPlaying = isPlaying,
+                                    exportState = exportState,
                                     strings = strings,
                                     onBackToLibrary = { navigateTopLevel(LibraryRoute) },
                                     onNavigateToModels = { navigateTopLevel(ModelsRoute) },
                                     onSeekTo = viewModel::seekTo,
                                     onSourceLanguageChange = viewModel::setSourceLanguage,
                                     onTargetLanguageChange = viewModel::setTargetLanguage,
+                                    onSwapLanguages = viewModel::swapLanguages,
                                     onVoiceGenderChange = viewModel::setVoiceGender,
                                     onAutoSpeakerGenderChange = viewModel::setAutoSpeakerGender,
                                     onNoiseSuppressionChange = viewModel::setNoiseSuppressionEnabled,
@@ -288,6 +316,8 @@ fun OsamaTranslateApp(
                                     onToggleLiveMode = viewModel::toggleLiveMode,
                                     onStartFullBatch = viewModel::startFullPreTranslation,
                                     onCancelBatch = viewModel::cancelFullPreTranslation,
+                                    onExportVideo = viewModel::exportVideo,
+                                    onClearExportStatus = viewModel::clearExportStatus,
                                     buildSrtContent = viewModel::buildSrtContent
                                 )
                             }

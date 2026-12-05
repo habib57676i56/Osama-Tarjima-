@@ -17,7 +17,22 @@ data class SubtitleStyle(
     val maxLines: Int = 3,
     val lineSpacingMultiplier: Float = 1.2f,
     val maxWidthFraction: Float = 0.92f,
-    val verticalOffsetDp: Int = 0
+    val verticalOffsetDp: Int = 0,
+    val dragVerticalFraction: Float = -1f
+)
+
+enum class VideoExportMode {
+    DUBBED_ONLY,
+    SUBTITLED_BURNED,
+    DUBBED_AND_SUBTITLED
+}
+
+data class VideoExportState(
+    val isExporting: Boolean = false,
+    val progress: Float = 0f,
+    val statusDetail: String = "",
+    val error: String? = null,
+    val completedMode: VideoExportMode? = null
 )
 
 enum class EnginePhase {

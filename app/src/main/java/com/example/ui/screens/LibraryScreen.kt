@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.VideoItemEntity
 import com.example.engine.SrtExporter
+import com.example.ui.components.studioGlassBorder
 import com.example.ui.strings.UiStrings
 
 @Composable
@@ -122,14 +123,14 @@ fun LibraryScreen(
             // Hero Studio Banner
             item {
                 Card(
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(26.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                    border = studioGlassBorder()
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(210.dp)
+                            .height(216.dp)
                     ) {
                         Image(
                             painter = painterResource(id = R.drawable.img_studio_hero),
@@ -378,9 +379,9 @@ private fun VideoLibraryCard(
     onDelete: () -> Unit
 ) {
     Card(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+        border = studioGlassBorder(),
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onSelect)

@@ -73,9 +73,9 @@ object ModelCatalog {
             titleAr = "Whisper Tiny (خفيف وسريع)",
             titleEn = "Whisper Tiny (Fast / Low RAM)",
             titleRu = "Whisper Tiny (Быстрый / Мало ОЗУ)",
-            subtitleAr = "مثالي للهواتف المتوسطة والضعيفة • عربي + إنجليزي + روسي + كشف تلقائي",
-            subtitleEn = "Best for limited storage & RAM • AR/EN/RU + Auto-Detect",
-            subtitleRu = "Оптимально для слабых устройств • AR/EN/RU + Автоопределение",
+            subtitleAr = "مثالي للهواتف المتوسطة والضعيفة • عربي/إنجليزي/روسي/تركي + كشف تلقائي",
+            subtitleEn = "Best for limited storage & RAM • AR/EN/RU/TR + Auto-Detect",
+            subtitleRu = "Оптимально для слабых устройств • AR/EN/RU/TR + Автоопределение",
             downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.tar.bz2",
             approxSizeMb = 78,
             whisperTier = WhisperTier.TINY,
@@ -118,9 +118,9 @@ object ModelCatalog {
             titleAr = "Whisper Large-v3-Turbo (دقة ممتازة وسريع)",
             titleEn = "Whisper Large-v3-Turbo (Pro Accuracy + Fast)",
             titleRu = "Whisper Large-v3-Turbo (Макс. точность + Быстрый)",
-            subtitleAr = "أفضل توازن لأقصى دقة في العربية والإنجليزية والروسية والشتائم • 538 MB",
-            subtitleEn = "Top speed/accuracy balance for AR/EN/RU, slang & fast movies • 538 MB",
-            subtitleRu = "Лучший баланс скорости и максимальной точности AR/EN/RU • 538 МБ",
+            subtitleAr = "أفضل توازن لأقصى دقة في العربية والإنجليزية والروسية والتركية والشتائم • 538 MB",
+            subtitleEn = "Top speed/accuracy balance for AR/EN/RU/TR, slang & fast movies • 538 MB",
+            subtitleRu = "Лучший баланс скорости и точности AR/EN/RU/TR • 538 МБ",
             downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-turbo.tar.bz2",
             approxSizeMb = 538,
             whisperTier = WhisperTier.TURBO,
@@ -288,6 +288,38 @@ object ModelCatalog {
             voiceGender = VoiceGender.MALE,
             archiveSubDir = "vits-piper-ru_RU-ruslan-medium",
             requiredFiles = listOf("ru_RU-ruslan-medium.onnx", "tokens.txt")
+        ),
+        AiModelSpec(
+            id = "piper-tr-female",
+            category = ModelCategory.TTS_PIPER,
+            titleAr = "صوت تركي طبيعي — DFKI (أنثى)",
+            titleEn = "Turkish Neural Voice — DFKI (Female)",
+            titleRu = "Турецкий голос — DFKI (Жен.)",
+            subtitleAr = "محرك Piper VITS العصبي بدون إنترنت للغة التركية",
+            subtitleEn = "Offline Piper VITS Turkish female neural speech synthesis",
+            subtitleRu = "Офлайн турецкий женский голос Piper VITS",
+            downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-tr_TR-dfki-medium.tar.bz2",
+            approxSizeMb = 64,
+            language = TargetLanguage.TURKISH,
+            voiceGender = VoiceGender.FEMALE,
+            archiveSubDir = "vits-piper-tr_TR-dfki-medium",
+            requiredFiles = listOf("tr_TR-dfki-medium.onnx", "tokens.txt")
+        ),
+        AiModelSpec(
+            id = "piper-tr-male",
+            category = ModelCategory.TTS_PIPER,
+            titleAr = "صوت تركي طبيعي — Fahrettin (ذكر)",
+            titleEn = "Turkish Neural Voice — Fahrettin (Male)",
+            titleRu = "Турецкий голос — Fahrettin (Муж.)",
+            subtitleAr = "محرك Piper VITS العصبي بدون إنترنت للغة التركية",
+            subtitleEn = "Offline Piper VITS Turkish male neural speech synthesis",
+            subtitleRu = "Офлайн турецкий мужской голос Piper VITS",
+            downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-tr_TR-fahrettin-medium.tar.bz2",
+            approxSizeMb = 64,
+            language = TargetLanguage.TURKISH,
+            voiceGender = VoiceGender.MALE,
+            archiveSubDir = "vits-piper-tr_TR-fahrettin-medium",
+            requiredFiles = listOf("tr_TR-fahrettin-medium.onnx", "tokens.txt")
         )
     )
 
@@ -330,6 +362,19 @@ object ModelCatalog {
             downloadUrl = "mlkit://ru",
             approxSizeMb = 30,
             language = TargetLanguage.RUSSIAN
+        ),
+        AiModelSpec(
+            id = "mlkit-tr",
+            category = ModelCategory.TRANSLATE_MLKIT,
+            titleAr = "حزمة الترجمة المحلية — التركية",
+            titleEn = "Offline Translation Pack — Turkish",
+            titleRu = "Офлайн-пакет перевода — Турецкий",
+            subtitleAr = "ترجمة فورية بدون إنترنت للغة التركية (~30 MB)",
+            subtitleEn = "On-device neural translation for Turkish (~30 MB)",
+            subtitleRu = "Локальный нейронный перевод для турецкого (~30 МБ)",
+            downloadUrl = "mlkit://tr",
+            approxSizeMb = 30,
+            language = TargetLanguage.TURKISH
         )
     )
 

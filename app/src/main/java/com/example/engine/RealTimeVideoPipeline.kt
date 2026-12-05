@@ -40,6 +40,7 @@ class RealTimeVideoPipeline(
     val isDucking: StateFlow<Boolean> = _isDucking.asStateFlow()
 
     private val processedWindowKeys = Collections.synchronizedSet(HashSet<String>())
+    private val windowTranscripts = Collections.synchronizedMap(HashMap<String, String>())
     private var liveJob: Job? = null
     private var batchJob: Job? = null
     private var dubJob: Job? = null
@@ -49,8 +50,13 @@ class RealTimeVideoPipeline(
     fun resetForVideo(videoId: Long, targetLangCode: String, existingSegments: List<SubtitleSegmentEntity>) {
         stopAll()
         processedWindowKeys.clear()
+        windowTranscripts.clear()
         existingSegments.forEach { seg ->
-            processedWindowKeys.add(windowKey(videoId, seg.startMs, targetLangCode))
+            val key = windowKey(videoId, seg.startMs, targetLangCode)
+            processedWindowKeys.add(key)
+            if (seg.originalText.isNotBlank()) {
+                windowTranscripts[key] = seg.originalText
+            }
         }
         lastSpokenWindowKey = null
         lastFailedWindowKey = null
@@ -80,7 +86,12 @@ class RealTimeVideoPipeline(
                     } else {
                         prefs.voiceGender
                     }
-                    triggerDubbing(currentSeg.translatedText, prefs, chosenGender)
+                    triggerDubbing(
+                        text = currentSeg.translatedText,
+                        prefs = prefs,
+                        speakerGender = chosenGender,
+                        windowDurationMs = (currentSeg.endMs - currentSeg.startMs).coerceAtLeast(2000L)
+                    )
                 }
             }
         } else {
@@ -267,12 +278,28 @@ class RealTimeVideoPipeline(
                 return
             }
 
+            val prevKey = if (startMs >= WINDOW_MS) {
+                windowKey(video.id, startMs - WINDOW_MS, prefs.targetLanguage.code)
+            } else null
+            val prevText = prevKey?.let { windowTranscripts[it] }.orEmpty()
+            val cleanedOriginal = if (prevText.isNotBlank()) {
+                WhisperAsrEngine.trimOverlapWithPrevious(prevText, asr.text)
+            } else {
+                asr.text
+            }
+
+            if (cleanedOriginal.isBlank()) {
+                processedWindowKeys.add(key)
+                _status.update { it.copy(phase = EnginePhase.READY) }
+                return
+            }
+
             _status.update { it.copy(phase = EnginePhase.TRANSLATING) }
             val detectedLang: TargetLanguage = prefs.sourceLanguage.toTargetLanguageOrNull()
-                ?: translationEngine.detectLanguage(asr.text, asr.detectedLanguage)
+                ?: translationEngine.detectLanguage(cleanedOriginal, asr.detectedLanguage)
 
             val translated = translationEngine.translate(
-                text = asr.text,
+                text = cleanedOriginal,
                 sourceLang = detectedLang,
                 targetLang = prefs.targetLanguage,
                 rawUnfilteredMode = prefs.rawUnfilteredMode,
@@ -284,12 +311,13 @@ class RealTimeVideoPipeline(
                 startMs = startMs,
                 endMs = endMs,
                 detectedLangCode = detectedLang.code,
-                originalText = asr.text,
+                originalText = cleanedOriginal,
                 translatedText = translated,
                 targetLangCode = prefs.targetLanguage.code,
                 speakerGenderCode = chunk.detectedGender?.code ?: ""
             )
             videoRepository.saveSegment(segment)
+            windowTranscripts[key] = asr.text
             processedWindowKeys.add(key)
 
             _status.update {
@@ -312,7 +340,12 @@ class RealTimeVideoPipeline(
         }
     }
 
-    private fun triggerDubbing(text: String, prefs: AppPreferences, speakerGender: VoiceGender) {
+    private fun triggerDubbing(
+        text: String,
+        prefs: AppPreferences,
+        speakerGender: VoiceGender,
+        windowDurationMs: Long
+    ) {
         dubJob?.cancel()
         dubJob = scope.launch(Dispatchers.Default) {
             _status.update { it.copy(phase = EnginePhase.SYNTHESIZING_DUB) }
@@ -322,7 +355,8 @@ class RealTimeVideoPipeline(
                 voiceGender = speakerGender,
                 volume = prefs.dubbingVolume,
                 speed = prefs.dubbingSpeed,
-                onDuckingChanged = { duck -> _isDucking.value = duck }
+                onDuckingChanged = { duck -> _isDucking.value = duck },
+                maxWindowMs = windowDurationMs
             )
             _status.update {
                 if (it.phase == EnginePhase.SYNTHESIZING_DUB) it.copy(phase = EnginePhase.READY) else it

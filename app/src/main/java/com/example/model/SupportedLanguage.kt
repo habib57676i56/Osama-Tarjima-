@@ -9,7 +9,8 @@ enum class TargetLanguage(
 ) {
     ARABIC("ar", "العربية", "Arabic", "Арабский", true),
     ENGLISH("en", "English", "English", "Английский", false),
-    RUSSIAN("ru", "Русский", "Russian", "Русский", false);
+    RUSSIAN("ru", "Русский", "Russian", "Русский", false),
+    TURKISH("tr", "Türkçe", "Turkish", "Турецкий", false);
 
     fun label(uiLang: AppUiLanguage): String = when (uiLang) {
         AppUiLanguage.AR -> nativeName
@@ -32,13 +33,15 @@ enum class SourceLanguage(
     AUTO("auto", true),
     ARABIC("ar", false),
     ENGLISH("en", false),
-    RUSSIAN("ru", false);
+    RUSSIAN("ru", false),
+    TURKISH("tr", false);
 
     fun toTargetLanguageOrNull(): TargetLanguage? = when (this) {
         AUTO -> null
         ARABIC -> TargetLanguage.ARABIC
         ENGLISH -> TargetLanguage.ENGLISH
         RUSSIAN -> TargetLanguage.RUSSIAN
+        TURKISH -> TargetLanguage.TURKISH
     }
 
     companion object {

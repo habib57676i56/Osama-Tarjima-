@@ -50,6 +50,7 @@ class PreferencesRepository(private val context: Context) {
         val SUB_LINE_SPACING = floatPreferencesKey("sub_line_spacing")
         val SUB_MAX_WIDTH = floatPreferencesKey("sub_max_width")
         val SUB_VERTICAL_OFFSET = intPreferencesKey("sub_vertical_offset")
+        val SUB_DRAG_Y_FRACTION = floatPreferencesKey("sub_drag_y_fraction")
     }
 
     val preferences: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
@@ -81,7 +82,10 @@ class PreferencesRepository(private val context: Context) {
                 maxLines = (prefs[Keys.SUB_MAX_LINES] ?: defaultStyle.maxLines).coerceIn(1, 5),
                 lineSpacingMultiplier = (prefs[Keys.SUB_LINE_SPACING] ?: defaultStyle.lineSpacingMultiplier).coerceIn(1.0f, 1.6f),
                 maxWidthFraction = (prefs[Keys.SUB_MAX_WIDTH] ?: defaultStyle.maxWidthFraction).coerceIn(0.65f, 1.0f),
-                verticalOffsetDp = (prefs[Keys.SUB_VERTICAL_OFFSET] ?: defaultStyle.verticalOffsetDp).coerceIn(-60, 120)
+                verticalOffsetDp = (prefs[Keys.SUB_VERTICAL_OFFSET] ?: defaultStyle.verticalOffsetDp).coerceIn(-60, 120),
+                dragVerticalFraction = (prefs[Keys.SUB_DRAG_Y_FRACTION] ?: defaultStyle.dragVerticalFraction).let {
+                    if (it < 0f) -1f else it.coerceIn(0.05f, 0.93f)
+                }
             )
         )
     }
@@ -114,6 +118,7 @@ class PreferencesRepository(private val context: Context) {
         it[Keys.SUB_LINE_SPACING] = style.lineSpacingMultiplier.coerceIn(1.0f, 1.6f)
         it[Keys.SUB_MAX_WIDTH] = style.maxWidthFraction.coerceIn(0.65f, 1.0f)
         it[Keys.SUB_VERTICAL_OFFSET] = style.verticalOffsetDp.coerceIn(-60, 120)
+        it[Keys.SUB_DRAG_Y_FRACTION] = if (style.dragVerticalFraction < 0f) -1f else style.dragVerticalFraction.coerceIn(0.05f, 0.93f)
     }
 
     private suspend fun edit(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {

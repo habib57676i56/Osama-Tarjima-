@@ -21,9 +21,17 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
 import kotlin.coroutines.resume
+
+data class SynthesizedSpeech(
+    val samples: FloatArray,
+    val sampleRate: Int
+)
 
 class OfflineDubbingEngine(
     private val context: Context,
@@ -69,7 +77,8 @@ class OfflineDubbingEngine(
         volume: Float,
         speed: Float,
         onDuckingChanged: (Boolean) -> Unit,
-        useAccessibilityUsage: Boolean = false
+        useAccessibilityUsage: Boolean = false,
+        maxWindowMs: Long = 0L
     ) {
         val cleaned = text.trim()
         if (cleaned.isEmpty() || volume <= 0.01f) return
@@ -91,7 +100,8 @@ class OfflineDubbingEngine(
                 volume = volume,
                 speed = speed,
                 onDuckingChanged = onDuckingChanged,
-                useAccessibilityUsage = useAccessibilityUsage
+                useAccessibilityUsage = useAccessibilityUsage,
+                maxWindowMs = maxWindowMs
             )
             if (played) return
         }
@@ -108,23 +118,56 @@ class OfflineDubbingEngine(
         )
     }
 
+    /**
+     * Generates clean mono Float PCM speech for offline video dubbing export.
+     * Automatically adapts speech speed if [maxWindowMs] > 0 so dialogue fits naturally in its slot.
+     */
+    suspend fun synthesizeSegmentPcm(
+        text: String,
+        targetLanguage: TargetLanguage,
+        voiceGender: VoiceGender,
+        speed: Float,
+        maxWindowMs: Long = 0L
+    ): SynthesizedSpeech? = withContext(Dispatchers.Default) {
+        val cleaned = text.trim()
+        if (cleaned.isEmpty()) return@withContext null
+
+        val espeakReady = downloadManager.resolveEspeakDataDir() != null
+        val spec = if (espeakReady) {
+            ModelCatalog.findBestInstalledPiperVoice(targetLanguage, voiceGender) {
+                downloadManager.isArchiveModelInstalled(it)
+            }
+        } else {
+            null
+        }
+
+        if (spec != null) {
+            val synth = runCatching {
+                generatePiperAdaptive(spec, cleaned, speed, maxWindowMs)
+            }.getOrNull()
+            if (synth != null && synth.samples.isNotEmpty()) {
+                return@withContext synth
+            }
+        }
+
+        synthesizeWithSystemTtsToPcm(cleaned, targetLanguage, voiceGender, speed)
+    }
+
     private suspend fun speakWithPiper(
         spec: AiModelSpec,
         text: String,
         volume: Float,
         speed: Float,
         onDuckingChanged: (Boolean) -> Unit,
-        useAccessibilityUsage: Boolean
+        useAccessibilityUsage: Boolean,
+        maxWindowMs: Long
     ): Boolean = withContext(Dispatchers.Default) {
         try {
-            val generated = piperMutex.withLock {
-                val engine = getOrLoadPiper(spec) ?: return@withContext false
-                engine.generate(text = text, sid = 0, speed = speed.coerceIn(0.75f, 1.65f))
-            }
-            if (generated.samples.isEmpty()) return@withContext false
+            val synth = generatePiperAdaptive(spec, text, speed, maxWindowMs) ?: return@withContext false
+            if (synth.samples.isEmpty()) return@withContext false
 
             onDuckingChanged(true)
-            playFloatPcm(generated.samples, generated.sampleRate, volume, useAccessibilityUsage)
+            playFloatPcm(synth.samples, synth.sampleRate, volume, useAccessibilityUsage)
             true
         } catch (e: Exception) {
             Log.e("OfflineDubbingEngine", "Piper TTS failed for ${spec.id}", e)
@@ -132,6 +175,37 @@ class OfflineDubbingEngine(
         } finally {
             onDuckingChanged(false)
         }
+    }
+
+    private suspend fun generatePiperAdaptive(
+        spec: AiModelSpec,
+        text: String,
+        baseSpeed: Float,
+        maxWindowMs: Long
+    ): SynthesizedSpeech? = piperMutex.withLock {
+        val engine = getOrLoadPiper(spec) ?: return@withLock null
+        val safeBase = baseSpeed.coerceIn(0.75f, 1.55f)
+        var generated = engine.generate(text = text, sid = 0, speed = safeBase)
+        if (generated.samples.isEmpty()) return@withLock null
+
+        if (maxWindowMs > 1200L) {
+            val actualMs = (generated.samples.size.toDouble() / generated.sampleRate.toDouble()) * 1000.0
+            val budgetMs = maxWindowMs * 0.94
+            if (actualMs > budgetMs) {
+                val neededSpeed = computeAdaptiveSpeed(safeBase, actualMs.toLong(), maxWindowMs)
+                if (neededSpeed > safeBase + 0.06f) {
+                    val refit = engine.generate(text = text, sid = 0, speed = neededSpeed)
+                    if (refit.samples.isNotEmpty()) {
+                        generated = refit
+                    }
+                }
+            }
+        }
+
+        SynthesizedSpeech(
+            samples = applyFadeEnvelope(generated.samples, generated.sampleRate),
+            sampleRate = generated.sampleRate
+        )
     }
 
     private fun getOrLoadPiper(spec: AiModelSpec): OfflineTts? {
@@ -279,6 +353,7 @@ class OfflineDubbingEngine(
             TargetLanguage.ARABIC -> Locale("ar")
             TargetLanguage.ENGLISH -> Locale.US
             TargetLanguage.RUSSIAN -> Locale("ru", "RU")
+            TargetLanguage.TURKISH -> Locale("tr", "TR")
         }
         tts.language = locale
         tts.setSpeechRate(speed.coerceIn(0.75f, 1.65f))
@@ -358,6 +433,109 @@ class OfflineDubbingEngine(
         }
     }
 
+    private suspend fun synthesizeWithSystemTtsToPcm(
+        text: String,
+        language: TargetLanguage,
+        gender: VoiceGender,
+        speed: Float
+    ): SynthesizedSpeech? {
+        if (!ensureSystemTtsInitialized()) return null
+        val tts = systemTts ?: return null
+
+        val locale = when (language) {
+            TargetLanguage.ARABIC -> Locale("ar")
+            TargetLanguage.ENGLISH -> Locale.US
+            TargetLanguage.RUSSIAN -> Locale("ru", "RU")
+            TargetLanguage.TURKISH -> Locale("tr", "TR")
+        }
+        tts.language = locale
+        tts.setSpeechRate(speed.coerceIn(0.75f, 1.55f))
+
+        var matchedVoice = false
+        try {
+            val voices = tts.voices?.filter { it.locale.language == locale.language }.orEmpty()
+            val chosen = voices.firstOrNull { v ->
+                if (gender == VoiceGender.FEMALE) {
+                    v.name.contains("female", ignoreCase = true) || v.name.contains("-f-", ignoreCase = true)
+                } else {
+                    v.name.contains("male", ignoreCase = true) || v.name.contains("-m-", ignoreCase = true)
+                }
+            }
+            if (chosen != null) {
+                tts.voice = chosen
+                matchedVoice = true
+            }
+        } catch (_: Exception) {
+        }
+        tts.setPitch(
+            when {
+                matchedVoice -> 1.0f
+                gender == VoiceGender.FEMALE -> 1.18f
+                else -> 0.88f
+            }
+        )
+
+        val outFile = File(context.cacheDir, "tts_export_${UUID.randomUUID()}.wav")
+        val utteranceId = UUID.randomUUID().toString()
+        val ok = try {
+            suspendCancellableCoroutine<Boolean> { cont ->
+                tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(id: String?) {}
+                    override fun onDone(id: String?) {
+                        if (id == utteranceId && cont.isActive) cont.resume(true)
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(id: String?) {
+                        if (id == utteranceId && cont.isActive) cont.resume(false)
+                    }
+                    override fun onError(id: String?, errorCode: Int) {
+                        if (id == utteranceId && cont.isActive) cont.resume(false)
+                    }
+                })
+                tts.synthesizeToFile(text, Bundle(), outFile, utteranceId)
+            }
+        } catch (_: Exception) {
+            false
+        }
+
+        return try {
+            if (!ok || !outFile.exists() || outFile.length() <= 44) return null
+            readWavMonoWithRate(outFile)
+        } finally {
+            outFile.delete()
+        }
+    }
+
+    private fun readWavMonoWithRate(file: File): SynthesizedSpeech? {
+        val bytes = file.readBytes()
+        if (bytes.size <= 44) return null
+        val sampleRate = ByteBuffer.wrap(bytes, 24, 4).order(ByteOrder.LITTLE_ENDIAN).int.coerceIn(8000, 48000)
+        val channels = ByteBuffer.wrap(bytes, 22, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt().coerceIn(1, 2)
+        var offset = 12
+        var dataStart = 44
+        var dataSize = bytes.size - 44
+        while (offset + 8 <= bytes.size) {
+            val id = String(bytes, offset, 4, Charsets.US_ASCII)
+            val sz = ByteBuffer.wrap(bytes, offset + 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
+            if (id == "data") {
+                dataStart = offset + 8
+                dataSize = sz.coerceAtMost(bytes.size - dataStart)
+                break
+            }
+            offset += 8 + sz.coerceAtLeast(0)
+        }
+        val shortCount = dataSize / 2
+        if (shortCount <= 0) return null
+        val shorts = ShortArray(shortCount)
+        ByteBuffer.wrap(bytes, dataStart, shortCount * 2).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shorts)
+        val mono = if (channels == 2) {
+            FloatArray(shortCount / 2) { i -> (shorts[i * 2] + shorts[i * 2 + 1]) / 65536f }
+        } else {
+            FloatArray(shortCount) { i -> shorts[i] / 32768f }
+        }
+        return SynthesizedSpeech(applyFadeEnvelope(mono, sampleRate), sampleRate)
+    }
+
     suspend fun release() {
         stopSpeaking()
         piperMutex.withLock {
@@ -368,6 +546,34 @@ class OfflineDubbingEngine(
             systemTts?.shutdown()
             systemTts = null
             systemTtsReady = false
+        }
+    }
+
+    companion object {
+        fun computeAdaptiveSpeed(
+            baseSpeed: Float,
+            actualSpeechMs: Long,
+            availableWindowMs: Long
+        ): Float {
+            if (availableWindowMs <= 0L || actualSpeechMs <= 0L) return baseSpeed.coerceIn(0.75f, 1.55f)
+            val ratio = actualSpeechMs.toFloat() / (availableWindowMs * 0.92f)
+            return if (ratio <= 1.0f) {
+                baseSpeed.coerceIn(0.75f, 1.55f)
+            } else {
+                (baseSpeed * ratio).coerceIn(baseSpeed, 1.50f)
+            }
+        }
+
+        fun applyFadeEnvelope(samples: FloatArray, sampleRate: Int): FloatArray {
+            if (samples.size < 64) return samples
+            val fadeSamples = minOf((sampleRate * 0.008f).toInt().coerceAtLeast(16), samples.size / 6)
+            val out = samples.copyOf()
+            for (i in 0 until fadeSamples) {
+                val gain = i.toFloat() / fadeSamples.toFloat()
+                out[i] *= gain
+                out[out.lastIndex - i] *= gain
+            }
+            return out
         }
     }
 }

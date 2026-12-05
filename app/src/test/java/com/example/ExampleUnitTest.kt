@@ -2,6 +2,7 @@ package com.example
 
 import com.example.data.local.SubtitleSegmentEntity
 import com.example.engine.AudioExtractorEngine
+import com.example.engine.OfflineDubbingEngine
 import com.example.engine.OfflineTranslationEngine
 import com.example.engine.SpeakerAudioAnalyzer
 import com.example.engine.SrtExporter
@@ -15,6 +16,7 @@ import com.example.model.SubtitleStyle
 import com.example.model.TargetLanguage
 import com.example.model.VoiceGender
 import com.example.model.WhisperTier
+import com.example.ui.components.computeSubtitleDragFraction
 import com.example.ui.strings.stringsFor
 import kotlin.math.PI
 import kotlin.math.sin
@@ -28,13 +30,14 @@ import org.junit.Test
 class ExampleUnitTest {
 
     @Test
-    fun supportedLanguages_areStrictlyArabicEnglishRussian() {
-        assertEquals(3, TargetLanguage.entries.size)
+    fun supportedLanguages_includeArabicEnglishRussianTurkish() {
+        assertEquals(4, TargetLanguage.entries.size)
         assertEquals(TargetLanguage.ARABIC, TargetLanguage.fromCode("ar"))
         assertEquals(TargetLanguage.ENGLISH, TargetLanguage.fromCode("en"))
         assertEquals(TargetLanguage.RUSSIAN, TargetLanguage.fromCode("ru"))
+        assertEquals(TargetLanguage.TURKISH, TargetLanguage.fromCode("tr"))
         assertNull(TargetLanguage.fromCode("fr"))
-        assertEquals(4, SourceLanguage.entries.size) // AUTO + AR + EN + RU
+        assertEquals(5, SourceLanguage.entries.size) // AUTO + AR + EN + RU + TR
     }
 
     @Test
@@ -58,10 +61,10 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun modelCatalog_hasValidOpenSourceModelsForAllThreeLanguages() {
+    fun modelCatalog_hasValidOpenSourceModelsForAllSupportedLanguages() {
         assertEquals(5, ModelCatalog.whisperModels.size)
         assertEquals(5, WhisperTier.entries.size)
-        assertEquals(3, ModelCatalog.mlKitLanguagePacks.size)
+        assertEquals(4, ModelCatalog.mlKitLanguagePacks.size)
 
         val arFemale = ModelCatalog.findPiperVoice(TargetLanguage.ARABIC, VoiceGender.FEMALE)
         assertNotNull(arFemale)
@@ -72,6 +75,8 @@ class ExampleUnitTest {
         assertNotNull(ModelCatalog.findPiperVoice(TargetLanguage.ENGLISH, VoiceGender.MALE))
         assertNotNull(ModelCatalog.findPiperVoice(TargetLanguage.RUSSIAN, VoiceGender.FEMALE))
         assertNotNull(ModelCatalog.findPiperVoice(TargetLanguage.RUSSIAN, VoiceGender.MALE))
+        assertNotNull(ModelCatalog.findPiperVoice(TargetLanguage.TURKISH, VoiceGender.FEMALE))
+        assertNotNull(ModelCatalog.findPiperVoice(TargetLanguage.TURKISH, VoiceGender.MALE))
 
         val hdPref = ModelCatalog.findBestInstalledPiperVoice(TargetLanguage.ENGLISH, VoiceGender.FEMALE) {
             it.id == "piper-en-female-hd" || it.id == "piper-en-female"
@@ -101,6 +106,8 @@ class ExampleUnitTest {
 
         assertEquals(TargetLanguage.ARABIC, OfflineTranslationEngine.detectScriptLanguage("أهلاً"))
         assertEquals(TargetLanguage.RUSSIAN, OfflineTranslationEngine.detectScriptLanguage("да"))
+        assertEquals(TargetLanguage.TURKISH, OfflineTranslationEngine.detectScriptLanguage("Merhaba nasılsınız çok güzel"))
+        assertNull(OfflineTranslationEngine.detectScriptLanguage("Hello world"))
 
         val terms = listOf("ass" to "حمار", "fuck" to "تباً")
         val boundaryApplied = OfflineTranslationEngine.applyBoundarySafeGlossary(
@@ -180,5 +187,78 @@ class ExampleUnitTest {
         val prefs = AppPreferences()
         assertTrue(prefs.autoSpeakerGender)
         assertTrue(prefs.noiseSuppressionEnabled)
+    }
+
+    @Test
+    fun whisperOverlapTrimming_removesDuplicateBoundaryWordsWithoutLosingSpeech() {
+        val prev = "We are going to the station right now"
+        val curr = "Right now, the train is arriving soon."
+        val trimmed = WhisperAsrEngine.trimOverlapWithPrevious(prev, curr)
+        assertEquals("the train is arriving soon.", trimmed)
+
+        val noOverlap = WhisperAsrEngine.trimOverlapWithPrevious(prev, "Open the door please")
+        assertEquals("Open the door please", noOverlap)
+    }
+
+    @Test
+    fun translationClausesAndPolish_splitsSentencesAndFormatsArabicPunctuation() {
+        val longDialogue = "How are you doing today, my friend? We should leave immediately because it is late."
+        val clauses = OfflineTranslationEngine.splitIntoClauses(longDialogue)
+        assertEquals(2, clauses.size)
+
+        val polishedAr = OfflineTranslationEngine.polishTranslatedText("كيف حالك اليوم ؟ هذا رائع جداً , حقا !", TargetLanguage.ARABIC)
+        assertTrue(polishedAr.contains("؟"))
+        assertTrue(polishedAr.contains("،"))
+        assertFalse(polishedAr.contains(" !"))
+    }
+
+    @Test
+    fun dubbingEngine_adaptsSpeedToFitSlotAndAppliesSmoothFadeEnvelope() {
+        val fastRate = OfflineDubbingEngine.computeAdaptiveSpeed(
+            baseSpeed = 1.0f,
+            actualSpeechMs = 7200L,
+            availableWindowMs = 6000L
+        )
+        assertTrue(fastRate > 1.15f && fastRate <= 1.50f)
+
+        val normalRate = OfflineDubbingEngine.computeAdaptiveSpeed(
+            baseSpeed = 1.0f,
+            actualSpeechMs = 4200L,
+            availableWindowMs = 6000L
+        )
+        assertEquals(1.0f, normalRate, 0.01f)
+
+        val flat = FloatArray(1000) { 0.8f }
+        val faded = OfflineDubbingEngine.applyFadeEnvelope(flat, 16000)
+        assertEquals(0f, faded[0], 0.001f)
+        assertEquals(0f, faded[faded.lastIndex], 0.001f)
+        assertEquals(0.8f, faded[500], 0.01f)
+    }
+
+    @Test
+    fun subtitleDragFraction_clampsSafelyWithinViewportBounds() {
+        val movedUp = computeSubtitleDragFraction(
+            currentFraction = 0.80f,
+            positionTop = false,
+            dragDeltaY = -500f,
+            containerHeightPx = 1000f
+        )
+        assertEquals(0.30f, movedUp, 0.01f)
+
+        val clampedBottom = computeSubtitleDragFraction(
+            currentFraction = 0.85f,
+            positionTop = false,
+            dragDeltaY = 400f,
+            containerHeightPx = 1000f
+        )
+        assertEquals(0.92f, clampedBottom, 0.001f)
+
+        val clampedTop = computeSubtitleDragFraction(
+            currentFraction = 0.10f,
+            positionTop = true,
+            dragDeltaY = -400f,
+            containerHeightPx = 1000f
+        )
+        assertEquals(0.05f, clampedTop, 0.001f)
     }
 }

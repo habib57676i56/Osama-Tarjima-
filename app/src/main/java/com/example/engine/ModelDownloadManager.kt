@@ -341,6 +341,7 @@ class ModelDownloadManager(private val context: Context) {
             TargetLanguage.ARABIC -> TranslateLanguage.ARABIC
             TargetLanguage.ENGLISH -> TranslateLanguage.ENGLISH
             TargetLanguage.RUSSIAN -> TranslateLanguage.RUSSIAN
+            TargetLanguage.TURKISH -> TranslateLanguage.TURKISH
         }
     }
 }

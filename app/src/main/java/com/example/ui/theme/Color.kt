@@ -2,18 +2,18 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-val ObsidianBg = Color(0xFF090D16)
-val SlateSurface = Color(0xFF111827)
-val SlateSurfaceVariant = Color(0xFF1A2234)
-val SlateElevated = Color(0xFF232D42)
-val SlateBorder = Color(0xFF2E3A54)
+val ObsidianBg = Color(0xFF060A13)
+val SlateSurface = Color(0xFF0F172A)
+val SlateSurfaceVariant = Color(0xFF17223B)
+val SlateElevated = Color(0xFF1E293B)
+val SlateBorder = Color(0xFF334155)
 
 val AmberPrimary = Color(0xFFF59E0B)
 val AmberContainer = Color(0xFF452A04)
 val OnAmberContainer = Color(0xFFFDE68A)
 
 val CyanSecondary = Color(0xFF22D3EE)
-val CyanContainer = Color(0xFF0A3642)
+val CyanContainer = Color(0xFF083344)
 val OnCyanContainer = Color(0xFFA5F3FC)
 
 val EmeraldReady = Color(0xFF10B981)

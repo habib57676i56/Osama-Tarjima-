@@ -33,27 +33,29 @@ class OfflineTranslationEngine(
 
     private val translatorCache = ConcurrentHashMap<String, Translator>()
     private val cacheMutex = Mutex()
+    private val translationMemory = object : LinkedHashMap<String, String>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 256
+    }
 
     suspend fun detectLanguage(text: String, hintLang: TargetLanguage? = null): TargetLanguage {
-        // Fast Unicode script heuristic for Arabic and Cyrillic (works instantaneously & 100% offline)
+        // Fast Unicode script heuristic for Arabic, Cyrillic, and Turkish diacritics
         val scriptLang = detectScriptLanguage(text)
         if (scriptLang != null) return scriptLang
 
-        if (hintLang != null) return hintLang
-
-        val identifier = languageIdentifier ?: return TargetLanguage.ENGLISH
-        return withContext(Dispatchers.Default) {
+        val identifier = languageIdentifier ?: return (hintLang ?: TargetLanguage.ENGLISH)
+        val identified = withContext(Dispatchers.Default) {
             suspendCancellableCoroutine { cont ->
                 identifier.identifyLanguage(text)
                     .addOnSuccessListener { code ->
-                        val detected = TargetLanguage.fromCode(code) ?: TargetLanguage.ENGLISH
+                        val detected = TargetLanguage.fromCode(code)
                         if (cont.isActive) cont.resume(detected)
                     }
                     .addOnFailureListener {
-                        if (cont.isActive) cont.resume(TargetLanguage.ENGLISH)
+                        if (cont.isActive) cont.resume(null)
                     }
             }
         }
+        return identified ?: hintLang ?: TargetLanguage.ENGLISH
     }
 
     suspend fun translate(
@@ -66,40 +68,57 @@ class OfflineTranslationEngine(
         val cleaned = normalizeForTranslation(text)
         if (cleaned.isEmpty()) return ""
 
-        // Step 1: Merge user custom glossary (highest priority) + built-in raw colloquial terms (when unfiltered)
         val userEntries = videoRepository.getGlossaryForPair(sourceLang.code, targetLang.code)
         val mergedTerms = buildMergedGlossary(userEntries, sourceLang, targetLang, rawUnfilteredMode)
 
         if (sourceLang == targetLang) {
-            return applyBoundarySafeGlossary(cleaned, mergedTerms)
+            return polishTranslatedText(applyBoundarySafeGlossary(cleaned, mergedTerms), targetLang)
         }
 
-        // Preserve placeholders for raw/slang terms using Unicode word boundaries so unrelated words aren't corrupted
-        val (workingText, replacements) = if (rawUnfilteredMode && mergedTerms.isNotEmpty()) {
-            applyGlossaryPlaceholders(cleaned, mergedTerms)
-        } else {
-            cleaned to emptyList()
-        }
-
-        // Step 2: Run local on-device ML Kit Translation (zero cloud calls, zero profanity censoring)
-        val translator = getOrCreateTranslator(sourceLang, targetLang, wifiOnly)
-        var translated = withContext(Dispatchers.Default) {
-            suspendCancellableCoroutine { cont ->
-                translator.translate(workingText)
-                    .addOnSuccessListener { result ->
-                        if (cont.isActive) cont.resume(result)
-                    }
-                    .addOnFailureListener { ex ->
-                        Log.e("OfflineTranslation", "Translation failed ${sourceLang.code}->${targetLang.code}", ex)
-                        if (cont.isActive) cont.resumeWithException(ex)
-                    }
+        val memKey = "${sourceLang.code}:${targetLang.code}:$rawUnfilteredMode:${mergedTerms.size}:$cleaned"
+        if (userEntries.isEmpty()) {
+            synchronized(translationMemory) {
+                translationMemory[memKey]?.let { return it }
             }
         }
 
-        // Step 3: Restore user/raw glossary terms verbatim
-        translated = restoreGlossaryPlaceholders(translated, replacements)
+        val translator = getOrCreateTranslator(sourceLang, targetLang, wifiOnly)
+        val clauses = splitIntoClauses(cleaned)
 
-        return translated.replace(Regex("""\s+"""), " ").trim()
+        val translatedClauses = ArrayList<String>(clauses.size)
+        for (clause in clauses) {
+            val (workingText, replacements) = if (rawUnfilteredMode && mergedTerms.isNotEmpty()) {
+                applyGlossaryPlaceholders(clause, mergedTerms)
+            } else {
+                clause to emptyList()
+            }
+
+            var translated = withContext(Dispatchers.Default) {
+                suspendCancellableCoroutine { cont ->
+                    translator.translate(workingText)
+                        .addOnSuccessListener { result ->
+                            if (cont.isActive) cont.resume(result)
+                        }
+                        .addOnFailureListener { ex ->
+                            Log.e("OfflineTranslation", "Translation failed ${sourceLang.code}->${targetLang.code}", ex)
+                            if (cont.isActive) cont.resumeWithException(ex)
+                        }
+                }
+            }
+
+            translated = restoreGlossaryPlaceholders(translated, replacements)
+            if (translated.isNotBlank()) {
+                translatedClauses.add(translated.trim())
+            }
+        }
+
+        val joined = polishTranslatedText(translatedClauses.joinToString(" "), targetLang)
+        if (userEntries.isEmpty() && joined.isNotEmpty()) {
+            synchronized(translationMemory) {
+                translationMemory[memKey] = joined
+            }
+        }
+        return joined
     }
 
     private suspend fun getOrCreateTranslator(
@@ -148,11 +167,17 @@ class OfflineTranslationEngine(
                 "son of a bitch" to "ابن الكلبة",
                 "what the fuck" to "ما هذه اللعنة",
                 "what the hell" to "ما الجحيم",
+                "no way" to "مستحيل",
+                "you're kidding" to "أنت تمزح",
+                "shut the fuck up" to "اخرس اللعنة عليك",
+                "shut up" to "اخرس",
+                "get out of here" to "اخرج من هنا",
                 "bullshit" to "هراء لعين",
                 "asshole" to "حقير سافل",
                 "bitch" to "عاهرة",
                 "bastard" to "نذل",
                 "fuck off" to "انقلع",
+                "fuck you" to "تباً لك",
                 "fuck" to "تباً",
                 "fucking" to "اللعين",
                 "shit" to "اللعنة",
@@ -164,6 +189,8 @@ class OfflineTranslationEngine(
                 "motherfucker" to "ублюдок",
                 "son of a bitch" to "сукин сын",
                 "what the fuck" to "какого чёрта",
+                "what the hell" to "что за чёрт",
+                "shut up" to "заткнись",
                 "bullshit" to "чушь собачья",
                 "asshole" to "мудак",
                 "bitch" to "сука",
@@ -180,6 +207,7 @@ class OfflineTranslationEngine(
                 "пиздец" to "كارثة لعينة",
                 "нахуй" to "إلى الجحيم",
                 "пошёл нахуй" to "اذهب إلى الجحيم",
+                "заткнись" to "اخرس",
                 "мудак" to "أحمق حقير",
                 "дерьмо" to "قذارة",
                 "ублюдок" to "نذل"
@@ -190,6 +218,7 @@ class OfflineTranslationEngine(
                 "сука" to "bitch",
                 "пиздец" to "fucked up",
                 "нахуй" to "to hell",
+                "заткнись" to "shut up",
                 "мудак" to "asshole",
                 "дерьмо" to "shit",
                 "ублюдок" to "bastard"
@@ -200,7 +229,8 @@ class OfflineTranslationEngine(
                 "حقير" to "asshole",
                 "نذل" to "bastard",
                 "تبا لك" to "fuck you",
-                "يلعن" to "damn"
+                "يلعن" to "damn",
+                "اخرس" to "shut up"
             ),
             ("ar" to "ru") to listOf(
                 "ابن الكلب" to "сукин сын",
@@ -208,7 +238,49 @@ class OfflineTranslationEngine(
                 "حقير" to "мудак",
                 "نذل" to "ублюдок",
                 "تبا لك" to "чёрт тебя дери",
-                "يلعن" to "чёрт возьми"
+                "يلعن" to "чёрт возьми",
+                "اخرس" to "заткнись"
+            ),
+            ("ar" to "tr") to listOf(
+                "ابن الكلب" to "köpek oğlu",
+                "حقير" to "pislik",
+                "نذل" to "alçak",
+                "تبا لك" to "lanet olsun sana",
+                "اخرس" to "kes sesini"
+            ),
+            ("tr" to "ar") to listOf(
+                "orospu çocuğu" to "ابن العاهرة",
+                "siktir git" to "انقلع",
+                "siktir" to "تباً",
+                "amına koyayım" to "اللعنة",
+                "kes sesini" to "اخرس",
+                "gerizekalı" to "غبي أحمق",
+                "aptal" to "أحمق"
+            ),
+            ("tr" to "en") to listOf(
+                "orospu çocuğu" to "son of a bitch",
+                "siktir git" to "fuck off",
+                "siktir" to "fuck",
+                "kes sesini" to "shut up",
+                "gerizekalı" to "idiot",
+                "aptal" to "stupid"
+            ),
+            ("tr" to "ru") to listOf(
+                "orospu çocuğu" to "сукин сын",
+                "siktir git" to "проваливай",
+                "siktir" to "чёрт",
+                "gerizekalı" to "придурок",
+                "aptal" to "дурак"
+            ),
+            ("en" to "tr") to listOf(
+                "son of a bitch" to "orospu çocuğu",
+                "fuck off" to "siktir git",
+                "fuck" to "siktir",
+                "shut up" to "kapa çeneni",
+                "bullshit" to "saçmalık",
+                "asshole" to "pislik herif",
+                "bitch" to "orospu",
+                "bastard" to "piç"
             )
         )
 
@@ -219,11 +291,67 @@ class OfflineTranslationEngine(
                 .trim()
         }
 
+        /**
+         * Splits long multi-sentence transcripts cleanly at punctuation boundaries
+         * so ML Kit translates each clause with full grammatical context.
+         */
+        fun splitIntoClauses(text: String): List<String> {
+            val cleaned = normalizeForTranslation(text)
+            if (cleaned.length <= 52) return listOf(cleaned)
+            val rawParts = cleaned.split(Regex("""(?<=[.!?؟؛])\s+"""))
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            if (rawParts.size <= 1) return listOf(cleaned)
+
+            // Merge tiny fragments (< 14 chars) with the next clause so context isn't lost
+            val merged = ArrayList<String>(rawParts.size)
+            var buffer = ""
+            for (part in rawParts) {
+                buffer = if (buffer.isEmpty()) part else "$buffer $part"
+                if (buffer.length >= 16) {
+                    merged.add(buffer)
+                    buffer = ""
+                }
+            }
+            if (buffer.isNotEmpty()) {
+                if (merged.isNotEmpty()) {
+                    merged[merged.lastIndex] = "${merged.last()} $buffer"
+                } else {
+                    merged.add(buffer)
+                }
+            }
+            return merged
+        }
+
+        fun polishTranslatedText(text: String, targetLang: TargetLanguage): String {
+            var res = text.replace(Regex("""\s+([,.!?،؛؟])"""), "$1")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+            if (targetLang == TargetLanguage.ARABIC) {
+                res = res.replace('?', '؟')
+                    .replace(';', '؛')
+                    .replace(Regex("""(\p{InArabic})\s*,\s*(\p{InArabic})"""), "$1، $2")
+            }
+            return res
+        }
+
         fun detectScriptLanguage(text: String): TargetLanguage? {
             var arabicCount = 0
             var cyrillicCount = 0
             var latinCount = 0
+            var turkishExclusiveCount = 0
             for (ch in text) {
+                when (ch) {
+                    'ğ', 'Ğ', 'ş', 'Ş', 'ı', 'İ' -> {
+                        turkishExclusiveCount++
+                        latinCount++
+                        continue
+                    }
+                    'ç', 'Ç', 'ö', 'Ö', 'ü', 'Ü' -> {
+                        latinCount++
+                        continue
+                    }
+                }
                 when (Character.UnicodeBlock.of(ch)) {
                     Character.UnicodeBlock.ARABIC,
                     Character.UnicodeBlock.ARABIC_SUPPLEMENT,
@@ -239,7 +367,7 @@ class OfflineTranslationEngine(
             return when {
                 arabicCount > cyrillicCount && arabicCount > latinCount && arabicCount >= 1 -> TargetLanguage.ARABIC
                 cyrillicCount > arabicCount && cyrillicCount > latinCount && cyrillicCount >= 1 -> TargetLanguage.RUSSIAN
-                latinCount > arabicCount && latinCount > cyrillicCount && latinCount >= 3 -> TargetLanguage.ENGLISH
+                turkishExclusiveCount >= 1 && latinCount >= arabicCount && latinCount >= cyrillicCount -> TargetLanguage.TURKISH
                 else -> null
             }
         }

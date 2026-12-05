@@ -33,6 +33,7 @@ import com.example.engine.RealTimeVideoPipeline
 import com.example.engine.SpeakerAudioAnalyzer
 import com.example.engine.SrtExporter
 import com.example.engine.StreamHeaderStore
+import com.example.engine.VideoExportEngine
 import com.example.engine.WhisperAsrEngine
 import com.example.model.AiModelSpec
 import com.example.model.AppPreferences
@@ -43,6 +44,8 @@ import com.example.model.PipelineStatus
 import com.example.model.SourceLanguage
 import com.example.model.SubtitleStyle
 import com.example.model.TargetLanguage
+import com.example.model.VideoExportMode
+import com.example.model.VideoExportState
 import com.example.model.VoiceGender
 import com.example.model.WhisperTier
 import kotlinx.coroutines.Dispatchers
@@ -102,6 +105,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val whisperAsr = WhisperAsrEngine(downloadManager)
     private val translationEngine = OfflineTranslationEngine(videoRepo)
     private val dubbingEngine = OfflineDubbingEngine(application, downloadManager)
+    private val videoExportEngine = VideoExportEngine(application, dubbingEngine)
 
     private val pipeline = RealTimeVideoPipeline(
         videoRepository = videoRepo,
@@ -169,6 +173,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _storageUsedBytes = MutableStateFlow(0L)
     val storageUsedBytes: StateFlow<Long> = _storageUsedBytes.asStateFlow()
+
+    private val _exportState = MutableStateFlow(VideoExportState())
+    val exportState: StateFlow<VideoExportState> = _exportState.asStateFlow()
 
     val totalRamGb: Int = computeTotalRamGb(application)
 
@@ -534,6 +541,70 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             segments = subtitles.value,
             includeOriginal = preferences.value.subtitleStyle.showBilingual
         )
+
+    fun exportVideo(outputUri: Uri, mode: VideoExportMode) {
+        val video = _selectedVideo.value ?: return
+        if (_exportState.value.isExporting) return
+        val activeSubs = subtitles.value.filter { it.translatedText.isNotBlank() || it.originalText.isNotBlank() }
+        if (activeSubs.isEmpty()) {
+            _exportState.value = VideoExportState(error = "NO_SUBTITLES_TO_EXPORT")
+            return
+        }
+
+        val prefs = preferences.value
+        val dur = exoPlayer.duration.coerceAtLeast(video.durationMs).coerceAtLeast(0L)
+        viewModelScope.launch {
+            _exportState.value = VideoExportState(
+                isExporting = true,
+                progress = 0.02f,
+                statusDetail = "..."
+            )
+            val result = videoExportEngine.exportVideo(
+                video = video,
+                segments = activeSubs,
+                durationMs = dur,
+                prefs = prefs,
+                mode = mode,
+                outputUri = outputUri
+            ) { prog, detail ->
+                _exportState.update {
+                    it.copy(isExporting = true, progress = prog, statusDetail = detail)
+                }
+            }
+            if (result.isSuccess) {
+                _exportState.value = VideoExportState(
+                    isExporting = false,
+                    progress = 1f,
+                    completedMode = mode
+                )
+            } else {
+                _exportState.value = VideoExportState(
+                    isExporting = false,
+                    progress = 0f,
+                    error = result.exceptionOrNull()?.message ?: "EXPORT_FAILED"
+                )
+            }
+        }
+    }
+
+    fun clearExportStatus() {
+        _exportState.update { it.copy(error = null, completedMode = null) }
+    }
+
+    fun swapLanguages() {
+        val prefs = preferences.value
+        val curSrcAsTarget = prefs.sourceLanguage.toTargetLanguageOrNull() ?: return
+        val curTargetAsSource = SourceLanguage.fromCode(prefs.targetLanguage.code)
+        viewModelScope.launch {
+            preferencesRepo.setSourceLanguage(curTargetAsSource)
+            preferencesRepo.setTargetLanguage(curSrcAsTarget)
+            _selectedVideo.value?.let {
+                videoRepo.updateVideoLanguages(it.id, curTargetAsSource.code, curSrcAsTarget.code)
+                val existing = videoRepo.getSubtitlesOnce(it.id, curSrcAsTarget.code)
+                pipeline.resetForVideo(it.id, curSrcAsTarget.code, existing)
+            }
+        }
+    }
 
     fun setUiLanguage(lang: AppUiLanguage) {
         viewModelScope.launch { preferencesRepo.setUiLanguage(lang) }

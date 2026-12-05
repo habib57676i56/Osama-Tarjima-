@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -47,6 +49,7 @@ import com.example.model.AppPreferences
 import com.example.model.AppUiLanguage
 import com.example.model.SubtitleStyle
 import com.example.model.TargetLanguage
+import com.example.ui.components.studioGlassBorder
 import com.example.ui.strings.UiStrings
 
 @Composable
@@ -88,9 +91,9 @@ fun SettingsScreen(
             // 1. UI Language & Download Preferences
             item {
                 Card(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    border = studioGlassBorder()
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -127,9 +130,9 @@ fun SettingsScreen(
             // 2. Raw Unfiltered Translation Mode & Custom Glossary
             item {
                 Card(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    border = studioGlassBorder()
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -202,9 +205,9 @@ fun SettingsScreen(
             // 3. Custom Raw / Slang Glossary Adder
             item {
                 Card(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    border = studioGlassBorder()
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -212,7 +215,12 @@ fun SettingsScreen(
                     ) {
                         Text(strings.glossaryTitle, style = MaterialTheme.typography.titleMedium)
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             TargetLanguage.entries.forEach { l ->
                                 FilterChip(
                                     selected = glossarySourceLang == l,
@@ -320,9 +328,9 @@ fun SettingsScreen(
             // 4. Default Subtitle Style Section
             item {
                 Card(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    border = studioGlassBorder()
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),

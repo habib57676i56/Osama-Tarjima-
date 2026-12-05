@@ -51,6 +51,7 @@ import com.example.model.ModelDownloadState
 import com.example.model.TargetLanguage
 import com.example.model.VoiceGender
 import com.example.model.WhisperTier
+import com.example.ui.components.studioGlassBorder
 import com.example.ui.strings.UiStrings
 
 @Composable
@@ -80,9 +81,9 @@ fun ModelsScreen(
             // Header Summary Card
             item {
                 Card(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                    border = studioGlassBorder()
                 ) {
                     Column(
                         modifier = Modifier.padding(18.dp),
@@ -228,6 +229,7 @@ fun ModelsScreen(
                             TargetLanguage.ARABIC -> strings.testVoiceSampleAr
                             TargetLanguage.ENGLISH -> strings.testVoiceSampleEn
                             TargetLanguage.RUSSIAN -> strings.testVoiceSampleRu
+                            TargetLanguage.TURKISH -> strings.testVoiceSampleTr
                         }
                         onTestVoice(lang, gender, sample)
                     }
@@ -270,16 +272,13 @@ private fun ModelItemCard(
     onTestVoice: (() -> Unit)? = null
 ) {
     Card(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(
-            width = if (isActiveSelection && state.isInstalled) 1.5.dp else 1.dp,
-            color = if (isActiveSelection && state.isInstalled) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-            }
-        ),
+        border = if (isActiveSelection && state.isInstalled) {
+            BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+        } else {
+            studioGlassBorder()
+        },
         modifier = Modifier
             .fillMaxWidth()
             .testTag("model_card_${spec.id}")
