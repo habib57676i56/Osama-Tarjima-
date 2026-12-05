@@ -1,0 +1,442 @@
+package com.example.ui.viewmodel
+
+import android.app.ActivityManager
+import android.app.Application
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import com.example.data.local.AppDatabase
+import com.example.data.local.CustomGlossaryEntity
+import com.example.data.local.PreferencesRepository
+import com.example.data.local.SubtitleSegmentEntity
+import com.example.data.local.VideoItemEntity
+import com.example.data.local.VideoRepository
+import com.example.engine.AudioExtractorEngine
+import com.example.engine.ModelDownloadManager
+import com.example.engine.OfflineDubbingEngine
+import com.example.engine.OfflineTranslationEngine
+import com.example.engine.RealTimeVideoPipeline
+import com.example.engine.SrtExporter
+import com.example.engine.WhisperAsrEngine
+import com.example.model.AiModelSpec
+import com.example.model.AppPreferences
+import com.example.model.AppUiLanguage
+import com.example.model.ModelCatalog
+import com.example.model.ModelDownloadState
+import com.example.model.PipelineStatus
+import com.example.model.SourceLanguage
+import com.example.model.SubtitleStyle
+import com.example.model.TargetLanguage
+import com.example.model.VoiceGender
+import com.example.model.WhisperTier
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val database = AppDatabase.getInstance(application)
+    private val preferencesRepo = PreferencesRepository(application)
+    private val videoRepo = VideoRepository(
+        database.videoDao(),
+        database.subtitleDao(),
+        database.glossaryDao()
+    )
+
+    val downloadManager = ModelDownloadManager(application)
+    private val audioExtractor = AudioExtractorEngine(application)
+    private val whisperAsr = WhisperAsrEngine(downloadManager)
+    private val translationEngine = OfflineTranslationEngine(videoRepo)
+    private val dubbingEngine = OfflineDubbingEngine(application, downloadManager)
+
+    private val pipeline = RealTimeVideoPipeline(
+        videoRepository = videoRepo,
+        audioExtractor = audioExtractor,
+        whisperAsr = whisperAsr,
+        translationEngine = translationEngine,
+        dubbingEngine = dubbingEngine,
+        scope = viewModelScope
+    )
+
+    val exoPlayer: ExoPlayer = ExoPlayer.Builder(application).build()
+
+    val preferences: StateFlow<AppPreferences> = preferencesRepo.preferences
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppPreferences())
+
+    val videos: StateFlow<List<VideoItemEntity>> = videoRepo.allVideos
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val glossaryEntries: StateFlow<List<CustomGlossaryEntity>> = videoRepo.allGlossaryEntries
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val modelStates: StateFlow<Map<String, ModelDownloadState>> = downloadManager.states
+
+    val pipelineStatus: StateFlow<PipelineStatus> = pipeline.status
+
+    private val _selectedVideo = MutableStateFlow<VideoItemEntity?>(null)
+    val selectedVideo: StateFlow<VideoItemEntity?> = _selectedVideo.asStateFlow()
+
+    private val _playbackPositionMs = MutableStateFlow(0L)
+    val playbackPositionMs: StateFlow<Long> = _playbackPositionMs.asStateFlow()
+
+    private val _playbackDurationMs = MutableStateFlow(0L)
+    val playbackDurationMs: StateFlow<Long> = _playbackDurationMs.asStateFlow()
+
+    private val _isPlaying = MutableStateFlow(false)
+    val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
+
+    private val _storageUsedBytes = MutableStateFlow(0L)
+    val storageUsedBytes: StateFlow<Long> = _storageUsedBytes.asStateFlow()
+
+    val totalRamGb: Int = computeTotalRamGb(application)
+
+    val subtitles: StateFlow<List<SubtitleSegmentEntity>> = combine(
+        _selectedVideo,
+        preferences
+    ) { video, prefs ->
+        video?.id to prefs.targetLanguage.code
+    }.flatMapLatest { (videoId, targetCode) ->
+        if (videoId == null) flowOf(emptyList())
+        else videoRepo.observeSubtitles(videoId, targetCode)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    init {
+        viewModelScope.launch {
+            downloadManager.refreshAllStatuses()
+            _storageUsedBytes.value = downloadManager.getInstalledStorageBytes()
+        }
+
+        exoPlayer.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                _isPlaying.value = playing
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    val video = _selectedVideo.value ?: return
+                    _playbackPositionMs.value = newPosition.positionMs
+                    pipeline.onUserSeek(
+                        video = video,
+                        newPositionMs = newPosition.positionMs,
+                        durationMs = exoPlayer.duration.coerceAtLeast(0L),
+                        prefs = preferences.value
+                    )
+                }
+            }
+        })
+
+        // Real-time playback synchronization & volume ducking loop
+        viewModelScope.launch {
+            var tickCount = 0
+            while (isActive) {
+                val video = _selectedVideo.value
+                val prefs = preferences.value
+                val ducking = pipeline.isDucking.value
+                val targetVol = if (ducking && prefs.autoDucking) {
+                    (prefs.originalVolume * 0.22f).coerceIn(0f, 1f)
+                } else {
+                    prefs.originalVolume
+                }
+                exoPlayer.volume = targetVol
+
+                if (video != null) {
+                    val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    val dur = exoPlayer.duration.coerceAtLeast(0L)
+                    _playbackPositionMs.value = pos
+                    _playbackDurationMs.value = dur
+                    _isPlaying.value = exoPlayer.isPlaying
+
+                    pipeline.onPlaybackTick(
+                        video = video,
+                        positionMs = pos,
+                        durationMs = dur,
+                        isPlaying = exoPlayer.isPlaying,
+                        prefs = prefs,
+                        segments = subtitles.value
+                    )
+
+                    tickCount++
+                    if (tickCount % 12 == 0) {
+                        videoRepo.updatePlaybackProgress(video.id, pos, dur)
+                    }
+                }
+                delay(250L)
+            }
+        }
+    }
+
+    fun isWhisperReady(): Boolean =
+        ModelCatalog.whisperModels.any { modelStates.value[it.id]?.isInstalled == true }
+
+    fun openLocalVideo(uri: Uri) {
+        viewModelScope.launch {
+            val title = resolveDisplayName(uri) ?: "Local Video"
+            val prefs = preferences.value
+            val item = videoRepo.addOrOpenVideo(
+                title = title,
+                uriString = uri.toString(),
+                isRemoteUrl = false,
+                sourceLangCode = prefs.sourceLanguage.code,
+                targetLangCode = prefs.targetLanguage.code
+            )
+            loadVideoInPlayer(item)
+        }
+    }
+
+    fun openOnlineUrl(url: String, customTitle: String) {
+        viewModelScope.launch {
+            val cleanUrl = url.trim()
+            val derivedTitle = customTitle.trim().ifEmpty {
+                Uri.parse(cleanUrl).lastPathSegment?.take(40) ?: "Online Stream"
+            }
+            val prefs = preferences.value
+            val item = videoRepo.addOrOpenVideo(
+                title = derivedTitle,
+                uriString = cleanUrl,
+                isRemoteUrl = true,
+                sourceLangCode = prefs.sourceLanguage.code,
+                targetLangCode = prefs.targetLanguage.code
+            )
+            loadVideoInPlayer(item)
+        }
+    }
+
+    fun selectVideo(video: VideoItemEntity) {
+        viewModelScope.launch {
+            loadVideoInPlayer(video)
+        }
+    }
+
+    private suspend fun loadVideoInPlayer(video: VideoItemEntity) {
+        _selectedVideo.value = video
+        val targetCode = preferences.value.targetLanguage.code
+        val existing = videoRepo.getSubtitlesOnce(video.id, targetCode)
+        pipeline.resetForVideo(video.id, targetCode, existing)
+
+        exoPlayer.stop()
+        exoPlayer.clearMediaItems()
+        val mediaItem = MediaItem.fromUri(Uri.parse(video.uriString))
+        exoPlayer.setMediaItem(mediaItem)
+        exoPlayer.prepare()
+        if (video.lastPositionMs > 2000L) {
+            exoPlayer.seekTo(video.lastPositionMs)
+        }
+        exoPlayer.playWhenReady = true
+    }
+
+    fun seekTo(positionMs: Long) {
+        exoPlayer.seekTo(positionMs.coerceAtLeast(0L))
+        val video = _selectedVideo.value ?: return
+        pipeline.onUserSeek(
+            video = video,
+            newPositionMs = positionMs,
+            durationMs = exoPlayer.duration.coerceAtLeast(0L),
+            prefs = preferences.value
+        )
+    }
+
+    fun deleteVideo(videoId: Long) {
+        viewModelScope.launch {
+            if (_selectedVideo.value?.id == videoId) {
+                exoPlayer.stop()
+                exoPlayer.clearMediaItems()
+                pipeline.stopAll()
+                _selectedVideo.value = null
+            }
+            videoRepo.deleteVideo(videoId)
+        }
+    }
+
+    fun toggleLiveMode(enabled: Boolean) = pipeline.toggleLiveMode(enabled)
+
+    fun startFullPreTranslation() {
+        val video = _selectedVideo.value ?: return
+        val dur = exoPlayer.duration.coerceAtLeast(0L)
+        if (dur > 0L) {
+            pipeline.startFullVideoBatch(video, dur, preferences.value)
+        }
+    }
+
+    fun cancelFullPreTranslation() = pipeline.cancelBatch()
+
+    fun buildSrtContent(): String =
+        SrtExporter.toSrtString(
+            segments = subtitles.value,
+            includeOriginal = preferences.value.subtitleStyle.showBilingual
+        )
+
+    fun setUiLanguage(lang: AppUiLanguage) {
+        viewModelScope.launch { preferencesRepo.setUiLanguage(lang) }
+    }
+
+    fun setSourceLanguage(lang: SourceLanguage) {
+        viewModelScope.launch {
+            preferencesRepo.setSourceLanguage(lang)
+            _selectedVideo.value?.let {
+                videoRepo.updateVideoLanguages(it.id, lang.code, preferences.value.targetLanguage.code)
+                pipeline.resetForVideo(
+                    it.id,
+                    preferences.value.targetLanguage.code,
+                    subtitles.value
+                )
+            }
+        }
+    }
+
+    fun setTargetLanguage(lang: TargetLanguage) {
+        viewModelScope.launch {
+            preferencesRepo.setTargetLanguage(lang)
+            _selectedVideo.value?.let {
+                videoRepo.updateVideoLanguages(it.id, preferences.value.sourceLanguage.code, lang.code)
+                val existing = videoRepo.getSubtitlesOnce(it.id, lang.code)
+                pipeline.resetForVideo(it.id, lang.code, existing)
+            }
+        }
+    }
+
+    fun setVoiceGender(gender: VoiceGender) {
+        viewModelScope.launch { preferencesRepo.setVoiceGender(gender) }
+    }
+
+    fun setWhisperTier(tier: WhisperTier) {
+        viewModelScope.launch { preferencesRepo.setWhisperTier(tier) }
+    }
+
+    fun setOriginalVolume(vol: Float) {
+        viewModelScope.launch { preferencesRepo.setOriginalVolume(vol) }
+    }
+
+    fun setDubbingVolume(vol: Float) {
+        viewModelScope.launch { preferencesRepo.setDubbingVolume(vol) }
+    }
+
+    fun setDubbingEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepo.setDubbingEnabled(enabled)
+            if (!enabled) dubbingEngine.stopSpeaking()
+        }
+    }
+
+    fun setAutoDucking(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepo.setAutoDucking(enabled) }
+    }
+
+    fun setDubbingSpeed(speed: Float) {
+        viewModelScope.launch { preferencesRepo.setDubbingSpeed(speed) }
+    }
+
+    fun setRawUnfilteredMode(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepo.setRawUnfilteredMode(enabled) }
+    }
+
+    fun setWifiOnlyDownloads(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepo.setWifiOnlyDownloads(enabled) }
+    }
+
+    fun setSubtitleStyle(style: SubtitleStyle) {
+        viewModelScope.launch { preferencesRepo.setSubtitleStyle(style) }
+    }
+
+    fun downloadModel(spec: AiModelSpec) {
+        viewModelScope.launch {
+            downloadManager.downloadModel(spec, preferences.value.wifiOnlyDownloads)
+            _storageUsedBytes.value = downloadManager.getInstalledStorageBytes()
+        }
+    }
+
+    fun cancelDownload(modelId: String) {
+        downloadManager.cancelDownload(modelId)
+    }
+
+    fun deleteModel(spec: AiModelSpec) {
+        viewModelScope.launch {
+            downloadManager.deleteModel(spec)
+            _storageUsedBytes.value = downloadManager.getInstalledStorageBytes()
+        }
+    }
+
+    fun testVoice(language: TargetLanguage, gender: VoiceGender, sampleText: String) {
+        viewModelScope.launch(Dispatchers.Default) {
+            dubbingEngine.speakDubbed(
+                text = sampleText,
+                targetLanguage = language,
+                voiceGender = gender,
+                volume = preferences.value.dubbingVolume,
+                speed = preferences.value.dubbingSpeed,
+                onDuckingChanged = {}
+            )
+        }
+    }
+
+    fun addGlossaryEntry(
+        sourceTerm: String,
+        targetTranslation: String,
+        sourceLang: TargetLanguage,
+        targetLang: TargetLanguage
+    ) {
+        if (sourceTerm.isBlank() || targetTranslation.isBlank()) return
+        viewModelScope.launch {
+            videoRepo.addGlossaryEntry(sourceTerm, targetTranslation, sourceLang.code, targetLang.code)
+        }
+    }
+
+    fun deleteGlossaryEntry(id: Long) {
+        viewModelScope.launch { videoRepo.deleteGlossaryEntry(id) }
+    }
+
+    private fun resolveDisplayName(uri: Uri): String? {
+        val context = getApplication<Application>()
+        if (uri.scheme == "content") {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) return cursor.getString(idx)
+                    }
+                }
+        }
+        return uri.lastPathSegment
+    }
+
+    private fun computeTotalRamGb(context: Context): Int {
+        return try {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val info = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(info)
+            ((info.totalMem / (1024L * 1024L * 1024L)) + 1).toInt()
+        } catch (_: Exception) {
+            4
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        pipeline.stopAll()
+        exoPlayer.release()
+        translationEngine.close()
+        viewModelScope.launch {
+            whisperAsr.release()
+            dubbingEngine.release()
+        }
+    }
+}
