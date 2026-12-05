@@ -133,7 +133,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 dataSpec
             }
         }
-        ExoPlayer.Builder(application)
+        val renderersFactory = androidx.media3.exoplayer.DefaultRenderersFactory(application)
+            .setEnableDecoderFallback(true)
+        ExoPlayer.Builder(application, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(resolvingFactory))
             .build()
     }

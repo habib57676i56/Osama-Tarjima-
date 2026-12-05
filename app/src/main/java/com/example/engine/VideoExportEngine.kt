@@ -43,6 +43,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import java.nio.FloatBuffer
 import java.util.Locale
 import kotlin.math.abs
@@ -628,8 +631,8 @@ class VideoExportEngine(
 
             subtitleBitmap?.recycle()
             muxerStarted
-        } catch (e: Exception) {
-            Log.e("VideoExportEngine", "Burn-in transcode failed", e)
+        } catch (t: Throwable) {
+            Log.e("VideoExportEngine", "Burn-in transcode failed, falling back to soft subtitles", t)
             false
         } finally {
             runCatching { eglHelper?.release() }
@@ -925,7 +928,8 @@ private class BurnInEglRenderer(
     private val surfaceTexture: SurfaceTexture
     val decoderOutputSurface: Surface
 
-    private val frameSyncLock = Object()
+    private val frameSyncLock = ReentrantLock()
+    private val frameCondition = frameSyncLock.newCondition()
     private var frameAvailable = false
 
     private val extProgram: Int
@@ -995,17 +999,17 @@ private class BurnInEglRenderer(
     }
 
     override fun onFrameAvailable(st: SurfaceTexture?) {
-        synchronized(frameSyncLock) {
+        frameSyncLock.withLock {
             frameAvailable = true
-            frameSyncLock.notifyAll()
+            frameCondition.signalAll()
         }
     }
 
     fun drawFrame(subtitleBitmap: Bitmap?, presentationTimeNs: Long) {
-        synchronized(frameSyncLock) {
+        frameSyncLock.withLock {
             val deadline = System.currentTimeMillis() + 2500L
             while (!frameAvailable && System.currentTimeMillis() < deadline) {
-                frameSyncLock.wait(200)
+                frameCondition.await(200, TimeUnit.MILLISECONDS)
             }
             frameAvailable = false
         }

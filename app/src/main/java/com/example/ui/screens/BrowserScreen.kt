@@ -1137,7 +1137,10 @@ private const val VIDEO_DETECTOR_JS = """
 
 private fun isHeadlessNoRenderNodeEmulator(): Boolean {
     val hasDrmNode = runCatching {
-        File("/dev/dri/renderD128").exists() || File("/dev/dri/card0").exists()
+        val driDir = File("/dev/dri")
+        File("/dev/dri/renderD128").exists() ||
+            File("/dev/dri/card0").exists() ||
+            (driDir.isDirectory && (driDir.listFiles()?.any { it.name.startsWith("renderD") } == true))
     }.getOrDefault(false)
     if (hasDrmNode) return false
 
@@ -1145,13 +1148,22 @@ private fun isHeadlessNoRenderNodeEmulator(): Boolean {
         Build.FINGERPRINT,
         Build.HARDWARE,
         Build.PRODUCT,
-        Build.MODEL
+        Build.MODEL,
+        Build.DEVICE,
+        Build.BOARD,
+        Build.BRAND,
+        Build.MANUFACTURER
     ).joinToString(" ").lowercase()
 
     return signature.contains("ranchu") ||
         signature.contains("goldfish") ||
         signature.contains("cuttlefish") ||
+        signature.contains("cutf") ||
+        signature.contains("cf_") ||
         signature.contains("vsoc") ||
+        signature.contains("gce") ||
+        signature.contains("qemu") ||
+        signature.contains("virtio") ||
         signature.contains("emulator") ||
         signature.contains("sdk_gphone") ||
         signature.contains("generic")

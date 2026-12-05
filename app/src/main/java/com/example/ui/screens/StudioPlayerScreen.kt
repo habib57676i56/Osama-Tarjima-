@@ -1001,7 +1001,9 @@ private fun VideoSurfaceWithSubtitles(
         ) {
             AndroidView(
                 factory = { ctx ->
-                    PlayerView(ctx).apply {
+                    val inflated = android.view.LayoutInflater.from(ctx)
+                        .inflate(com.example.R.layout.studio_player_view, null, false) as PlayerView
+                    inflated.apply {
                         player = exoPlayer
                         useController = true
                         keepScreenOn = true
