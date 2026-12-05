@@ -46,6 +46,8 @@ data class AppPreferences(
     val sourceLanguage: SourceLanguage = SourceLanguage.AUTO,
     val targetLanguage: TargetLanguage = TargetLanguage.ARABIC,
     val voiceGender: VoiceGender = VoiceGender.MALE,
+    val autoSpeakerGender: Boolean = true,
+    val noiseSuppressionEnabled: Boolean = true,
     val whisperTier: WhisperTier = WhisperTier.TINY,
     val originalVolume: Float = 0.85f,
     val dubbingVolume: Float = 1.0f,

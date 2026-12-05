@@ -57,6 +57,8 @@ fun SettingsScreen(
     onUiLanguageChange: (AppUiLanguage) -> Unit,
     onWifiOnlyChange: (Boolean) -> Unit,
     onRawUnfilteredChange: (Boolean) -> Unit,
+    onAutoSpeakerGenderChange: (Boolean) -> Unit,
+    onNoiseSuppressionChange: (Boolean) -> Unit,
     onSubtitleStyleChange: (SubtitleStyle) -> Unit,
     onAddGlossaryEntry: (String, String, TargetLanguage, TargetLanguage) -> Unit,
     onDeleteGlossaryEntry: (Long) -> Unit,
@@ -157,6 +159,40 @@ fun SettingsScreen(
                                 checked = preferences.rawUnfilteredMode,
                                 onCheckedChange = onRawUnfilteredChange,
                                 modifier = Modifier.testTag("raw_unfiltered_switch")
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = strings.autoSpeakerGenderLabel,
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(
+                                checked = preferences.autoSpeakerGender,
+                                onCheckedChange = onAutoSpeakerGenderChange,
+                                modifier = Modifier.testTag("settings_auto_speaker_gender_switch")
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = strings.noiseSuppressionLabel,
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(
+                                checked = preferences.noiseSuppressionEnabled,
+                                onCheckedChange = onNoiseSuppressionChange,
+                                modifier = Modifier.testTag("settings_noise_suppression_switch")
                             )
                         }
                     }

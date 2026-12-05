@@ -38,7 +38,8 @@ data class SubtitleSegmentEntity(
     val detectedLangCode: String,
     val originalText: String,
     val translatedText: String,
-    val targetLangCode: String
+    val targetLangCode: String,
+    val speakerGenderCode: String = ""
 )
 
 @Entity(

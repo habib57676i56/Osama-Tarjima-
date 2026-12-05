@@ -36,6 +36,17 @@ class WhisperAsrEngine(
         return ModelCatalog.whisperModels.asReversed().firstOrNull { downloadManager.isArchiveModelInstalled(it) }
     }
 
+    suspend fun prewarm(
+        preferredTier: WhisperTier,
+        sourceLanguage: SourceLanguage
+    ) = withContext(Dispatchers.Default) {
+        val spec = resolveInstalledSpec(preferredTier) ?: return@withContext
+        val langArg = if (sourceLanguage.isAuto) "" else sourceLanguage.code
+        mutex.withLock {
+            runCatching { ensureLoaded(spec, langArg) }
+        }
+    }
+
     suspend fun transcribe(
         samples: FloatArray,
         sampleRate: Int,

@@ -8,6 +8,7 @@ import com.example.model.AppPreferences
 import com.example.model.EnginePhase
 import com.example.model.PipelineStatus
 import com.example.model.TargetLanguage
+import com.example.model.VoiceGender
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -74,7 +75,12 @@ class RealTimeVideoPipeline(
                 val segKey = windowKey(video.id, currentSeg.startMs, prefs.targetLanguage.code)
                 if (segKey != lastSpokenWindowKey) {
                     lastSpokenWindowKey = segKey
-                    triggerDubbing(currentSeg.translatedText, prefs)
+                    val chosenGender = if (prefs.autoSpeakerGender && currentSeg.speakerGenderCode.isNotBlank()) {
+                        VoiceGender.fromCode(currentSeg.speakerGenderCode)
+                    } else {
+                        prefs.voiceGender
+                    }
+                    triggerDubbing(currentSeg.translatedText, prefs, chosenGender)
                 }
             }
         } else {
@@ -215,7 +221,8 @@ class RealTimeVideoPipeline(
             val chunk = audioExtractor.extractWindow16kMono(
                 mediaUriString = video.uriString,
                 startMs = startMs,
-                durationMs = ((endMs - startMs) + 350L).coerceAtLeast(1000L)
+                durationMs = ((endMs - startMs) + 350L).coerceAtLeast(1000L),
+                noiseSuppression = prefs.noiseSuppressionEnabled
             )
 
             if (chunk.extractionFailed) {
@@ -279,7 +286,8 @@ class RealTimeVideoPipeline(
                 detectedLangCode = detectedLang.code,
                 originalText = asr.text,
                 translatedText = translated,
-                targetLangCode = prefs.targetLanguage.code
+                targetLangCode = prefs.targetLanguage.code,
+                speakerGenderCode = chunk.detectedGender?.code ?: ""
             )
             videoRepository.saveSegment(segment)
             processedWindowKeys.add(key)
@@ -304,14 +312,14 @@ class RealTimeVideoPipeline(
         }
     }
 
-    private fun triggerDubbing(text: String, prefs: AppPreferences) {
+    private fun triggerDubbing(text: String, prefs: AppPreferences, speakerGender: VoiceGender) {
         dubJob?.cancel()
         dubJob = scope.launch(Dispatchers.Default) {
             _status.update { it.copy(phase = EnginePhase.SYNTHESIZING_DUB) }
             dubbingEngine.speakDubbed(
                 text = text,
                 targetLanguage = prefs.targetLanguage,
-                voiceGender = prefs.voiceGender,
+                voiceGender = speakerGender,
                 volume = prefs.dubbingVolume,
                 speed = prefs.dubbingSpeed,
                 onDuckingChanged = { duck -> _isDucking.value = duck }

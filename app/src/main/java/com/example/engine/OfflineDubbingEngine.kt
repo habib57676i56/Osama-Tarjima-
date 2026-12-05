@@ -30,8 +30,7 @@ class OfflineDubbingEngine(
     private val downloadManager: ModelDownloadManager
 ) {
     private val piperMutex = Mutex()
-    private var piperTts: OfflineTts? = null
-    private var loadedPiperId: String? = null
+    private val piperPool = LinkedHashMap<String, OfflineTts>(4, 0.75f, true)
 
     @Volatile
     private var activeAudioTrack: AudioTrack? = null
@@ -47,13 +46,30 @@ class OfflineDubbingEngine(
         } != null
     }
 
+    suspend fun prewarmVoices(language: TargetLanguage) = withContext(Dispatchers.Default) {
+        if (downloadManager.resolveEspeakDataDir() == null) return@withContext
+        val maleSpec = ModelCatalog.findBestInstalledPiperVoice(language, VoiceGender.MALE) {
+            downloadManager.isArchiveModelInstalled(it)
+        }
+        val femaleSpec = ModelCatalog.findBestInstalledPiperVoice(language, VoiceGender.FEMALE) {
+            downloadManager.isArchiveModelInstalled(it)
+        }
+        piperMutex.withLock {
+            maleSpec?.let { runCatching { getOrLoadPiper(it) } }
+            if (femaleSpec != null && femaleSpec.id != maleSpec?.id) {
+                runCatching { getOrLoadPiper(femaleSpec) }
+            }
+        }
+    }
+
     suspend fun speakDubbed(
         text: String,
         targetLanguage: TargetLanguage,
         voiceGender: VoiceGender,
         volume: Float,
         speed: Float,
-        onDuckingChanged: (Boolean) -> Unit
+        onDuckingChanged: (Boolean) -> Unit,
+        useAccessibilityUsage: Boolean = false
     ) {
         val cleaned = text.trim()
         if (cleaned.isEmpty() || volume <= 0.01f) return
@@ -74,7 +90,8 @@ class OfflineDubbingEngine(
                 text = cleaned,
                 volume = volume,
                 speed = speed,
-                onDuckingChanged = onDuckingChanged
+                onDuckingChanged = onDuckingChanged,
+                useAccessibilityUsage = useAccessibilityUsage
             )
             if (played) return
         }
@@ -86,7 +103,8 @@ class OfflineDubbingEngine(
             gender = voiceGender,
             volume = volume,
             speed = speed,
-            onDuckingChanged = onDuckingChanged
+            onDuckingChanged = onDuckingChanged,
+            useAccessibilityUsage = useAccessibilityUsage
         )
     }
 
@@ -95,18 +113,18 @@ class OfflineDubbingEngine(
         text: String,
         volume: Float,
         speed: Float,
-        onDuckingChanged: (Boolean) -> Unit
+        onDuckingChanged: (Boolean) -> Unit,
+        useAccessibilityUsage: Boolean
     ): Boolean = withContext(Dispatchers.Default) {
         try {
             val generated = piperMutex.withLock {
-                ensurePiperLoaded(spec)
-                val engine = piperTts ?: return@withContext false
-                engine.generate(text = text, sid = 0, speed = speed.coerceIn(0.75f, 1.5f))
+                val engine = getOrLoadPiper(spec) ?: return@withContext false
+                engine.generate(text = text, sid = 0, speed = speed.coerceIn(0.75f, 1.65f))
             }
             if (generated.samples.isEmpty()) return@withContext false
 
             onDuckingChanged(true)
-            playFloatPcm(generated.samples, generated.sampleRate, volume)
+            playFloatPcm(generated.samples, generated.sampleRate, volume, useAccessibilityUsage)
             true
         } catch (e: Exception) {
             Log.e("OfflineDubbingEngine", "Piper TTS failed for ${spec.id}", e)
@@ -116,10 +134,16 @@ class OfflineDubbingEngine(
         }
     }
 
-    private fun ensurePiperLoaded(spec: AiModelSpec) {
-        if (piperTts != null && loadedPiperId == spec.id) return
-        piperTts?.release()
-        piperTts = null
+    private fun getOrLoadPiper(spec: AiModelSpec): OfflineTts? {
+        piperPool[spec.id]?.let { return it }
+
+        // Evict oldest model only if more than 3 voices are simultaneously cached in memory
+        if (piperPool.size >= 3) {
+            val eldestKey = piperPool.entries.firstOrNull()?.key
+            if (eldestKey != null) {
+                runCatching { piperPool.remove(eldestKey)?.release() }
+            }
+        }
 
         val onnxFile = downloadManager.resolveFileInModel(spec, spec.requiredFiles[0])
             ?: throw IllegalStateException("Piper onnx file missing for ${spec.id}")
@@ -147,12 +171,18 @@ class OfflineDubbingEngine(
             maxNumSentences = 1
         )
 
-        piperTts = OfflineTts(assetManager = null, config = ttsConfig)
-        loadedPiperId = spec.id
-        Log.i("OfflineDubbingEngine", "Loaded Piper TTS: ${spec.id}")
+        val engine = OfflineTts(assetManager = null, config = ttsConfig)
+        piperPool[spec.id] = engine
+        Log.i("OfflineDubbingEngine", "Loaded & cached Piper TTS: ${spec.id} (pool=${piperPool.size})")
+        return engine
     }
 
-    private fun playFloatPcm(samples: FloatArray, sampleRate: Int, volume: Float) {
+    private fun playFloatPcm(
+        samples: FloatArray,
+        sampleRate: Int,
+        volume: Float,
+        useAccessibilityUsage: Boolean
+    ) {
         stopAudioTrack()
         val byteLen = samples.size * 4
         val minBuf = AudioTrack.getMinBufferSize(
@@ -161,10 +191,16 @@ class OfflineDubbingEngine(
             AudioFormat.ENCODING_PCM_FLOAT
         ).coerceAtLeast(4096)
 
+        val audioUsage = if (useAccessibilityUsage) {
+            AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY
+        } else {
+            AudioAttributes.USAGE_MEDIA
+        }
+
         val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setUsage(audioUsage)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
@@ -221,10 +257,23 @@ class OfflineDubbingEngine(
         gender: VoiceGender,
         volume: Float,
         speed: Float,
-        onDuckingChanged: (Boolean) -> Unit
+        onDuckingChanged: (Boolean) -> Unit,
+        useAccessibilityUsage: Boolean
     ) {
         if (!ensureSystemTtsInitialized()) return
         val tts = systemTts ?: return
+
+        runCatching {
+            tts.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(
+                        if (useAccessibilityUsage) AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY
+                        else AudioAttributes.USAGE_MEDIA
+                    )
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+        }
 
         val locale = when (language) {
             TargetLanguage.ARABIC -> Locale("ar")
@@ -232,7 +281,7 @@ class OfflineDubbingEngine(
             TargetLanguage.RUSSIAN -> Locale("ru", "RU")
         }
         tts.language = locale
-        tts.setSpeechRate(speed.coerceIn(0.75f, 1.5f))
+        tts.setSpeechRate(speed.coerceIn(0.75f, 1.65f))
 
         // Select gender-matched voice if available on device; otherwise adjust pitch subtly
         var matchedVoice = false
@@ -312,9 +361,8 @@ class OfflineDubbingEngine(
     suspend fun release() {
         stopSpeaking()
         piperMutex.withLock {
-            piperTts?.release()
-            piperTts = null
-            loadedPiperId = null
+            piperPool.values.forEach { runCatching { it.release() } }
+            piperPool.clear()
         }
         systemTtsMutex.withLock {
             systemTts?.shutdown()

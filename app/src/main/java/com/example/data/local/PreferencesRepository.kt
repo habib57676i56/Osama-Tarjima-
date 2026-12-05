@@ -28,6 +28,8 @@ class PreferencesRepository(private val context: Context) {
         val SOURCE_LANG = stringPreferencesKey("source_lang")
         val TARGET_LANG = stringPreferencesKey("target_lang")
         val VOICE_GENDER = stringPreferencesKey("voice_gender")
+        val AUTO_SPEAKER_GENDER = booleanPreferencesKey("auto_speaker_gender")
+        val NOISE_SUPPRESSION = booleanPreferencesKey("noise_suppression")
         val WHISPER_TIER = stringPreferencesKey("whisper_tier")
         val ORIGINAL_VOLUME = floatPreferencesKey("original_volume")
         val DUBBING_VOLUME = floatPreferencesKey("dubbing_volume")
@@ -57,6 +59,8 @@ class PreferencesRepository(private val context: Context) {
             sourceLanguage = SourceLanguage.fromCode(prefs[Keys.SOURCE_LANG]),
             targetLanguage = TargetLanguage.fromCode(prefs[Keys.TARGET_LANG]) ?: TargetLanguage.ARABIC,
             voiceGender = VoiceGender.fromCode(prefs[Keys.VOICE_GENDER]),
+            autoSpeakerGender = prefs[Keys.AUTO_SPEAKER_GENDER] ?: true,
+            noiseSuppressionEnabled = prefs[Keys.NOISE_SUPPRESSION] ?: true,
             whisperTier = WhisperTier.fromId(prefs[Keys.WHISPER_TIER]),
             originalVolume = prefs[Keys.ORIGINAL_VOLUME] ?: 0.85f,
             dubbingVolume = prefs[Keys.DUBBING_VOLUME] ?: 1.0f,
@@ -86,6 +90,8 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setSourceLanguage(lang: SourceLanguage) = edit { it[Keys.SOURCE_LANG] = lang.code }
     suspend fun setTargetLanguage(lang: TargetLanguage) = edit { it[Keys.TARGET_LANG] = lang.code }
     suspend fun setVoiceGender(gender: VoiceGender) = edit { it[Keys.VOICE_GENDER] = gender.code }
+    suspend fun setAutoSpeakerGender(enabled: Boolean) = edit { it[Keys.AUTO_SPEAKER_GENDER] = enabled }
+    suspend fun setNoiseSuppressionEnabled(enabled: Boolean) = edit { it[Keys.NOISE_SUPPRESSION] = enabled }
     suspend fun setWhisperTier(tier: WhisperTier) = edit { it[Keys.WHISPER_TIER] = tier.id }
     suspend fun setOriginalVolume(vol: Float) = edit { it[Keys.ORIGINAL_VOLUME] = vol.coerceIn(0f, 1f) }
     suspend fun setDubbingVolume(vol: Float) = edit { it[Keys.DUBBING_VOLUME] = vol.coerceIn(0f, 1f) }

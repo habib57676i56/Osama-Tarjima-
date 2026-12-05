@@ -9,8 +9,11 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -77,6 +80,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -106,9 +110,13 @@ import com.example.engine.StreamHeaderStore
 import com.example.model.AppPreferences
 import com.example.model.SubtitleStyle
 import com.example.model.TargetLanguage
+import com.example.model.VoiceGender
 import com.example.ui.strings.UiStrings
 import com.example.ui.viewmodel.BrowserLiveTranslationState
+import java.io.File
 import java.net.URLEncoder
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 
 data class CapturedVideoStream(
     val url: String,
@@ -138,6 +146,8 @@ fun BrowserScreen(
     onTargetLanguageChange: (TargetLanguage) -> Unit,
     onSubtitleStyleChange: (SubtitleStyle) -> Unit,
     onToggleBrowserDubbing: (Boolean) -> Unit,
+    onToggleAutoSpeakerGender: (Boolean) -> Unit,
+    onToggleNoiseSuppression: (Boolean) -> Unit,
     onStartMicFallback: () -> Unit,
     onStopLiveTranslation: () -> Unit,
     onNavigateToModels: () -> Unit,
@@ -147,9 +157,13 @@ fun BrowserScreen(
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val headlessEmulator = remember { isHeadlessNoRenderNodeEmulator() }
+    val initialUrl = remember(headlessEmulator) {
+        if (headlessEmulator) "https://duckduckgo.com/" else "https://m.youtube.com/"
+    }
 
-    var urlInput by remember { mutableStateOf("https://m.youtube.com/") }
-    var currentPageUrl by remember { mutableStateOf("https://m.youtube.com/") }
+    var urlInput by remember { mutableStateOf(initialUrl) }
+    var currentPageUrl by remember { mutableStateOf(initialUrl) }
     var currentPageTitle by remember { mutableStateOf("") }
     var loadProgress by remember { mutableIntStateOf(100) }
     var canGoBack by remember { mutableStateOf(false) }
@@ -157,7 +171,15 @@ fun BrowserScreen(
     var isIncognito by remember { mutableStateOf(false) }
     var showStreamPicker by remember { mutableStateOf(false) }
     var showSubtitleSheet by remember { mutableStateOf(false) }
+    var webViewGeneration by remember { mutableIntStateOf(0) }
+    var useSoftwareWebViewLayer by remember { mutableStateOf(headlessEmulator) }
+    var consecutiveRendererCrashes by remember { mutableIntStateOf(0) }
+    var rendererRecoveryNotice by remember { mutableStateOf(false) }
+    var loadBlankOnNextCreate by remember { mutableStateOf(false) }
 
+    val seenInterceptedUrls = remember {
+        Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    }
     val detectedStreams = remember { mutableStateListOf<CapturedVideoStream>() }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
@@ -245,6 +267,11 @@ fun BrowserScreen(
             else -> "https://duckduckgo.com/?q=" + URLEncoder.encode(trimmed, "UTF-8")
         }
         urlInput = target
+        currentPageUrl = target
+        rendererRecoveryNotice = false
+        loadBlankOnNextCreate = false
+        consecutiveRendererCrashes = 0
+        seenInterceptedUrls.clear()
         detectedStreams.clear()
         webViewRef?.loadUrl(target)
     }
@@ -321,11 +348,6 @@ fun BrowserScreen(
         onDispose {
             if (isIncognito) {
                 wipeWebViewSessionData(webViewRef)
-            }
-            webViewRef?.apply {
-                stopLoading()
-                removeJavascriptInterface("OsamaBrowser")
-                destroy()
             }
             webViewRef = null
         }
@@ -493,6 +515,23 @@ fun BrowserScreen(
                         modifier = Modifier.testTag("browser_dubbing_chip")
                     )
 
+                    FilterChip(
+                        selected = preferences.autoSpeakerGender,
+                        onClick = { onToggleAutoSpeakerGender(!preferences.autoSpeakerGender) },
+                        label = { Text("♂/♀", maxLines = 1) },
+                        modifier = Modifier.testTag("browser_auto_gender_chip")
+                    )
+
+                    FilterChip(
+                        selected = preferences.noiseSuppressionEnabled,
+                        onClick = { onToggleNoiseSuppression(!preferences.noiseSuppressionEnabled) },
+                        leadingIcon = {
+                            Icon(Icons.Filled.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = { Text(strings.noiseSuppressionLabel, maxLines = 1) },
+                        modifier = Modifier.testTag("browser_noise_filter_chip")
+                    )
+
                     TargetLanguage.entries.forEach { tgt ->
                         FilterChip(
                             selected = preferences.targetLanguage == tgt,
@@ -524,93 +563,183 @@ fun BrowserScreen(
 
         // Main WebView + Floating Subtitles & Stream Action
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            AndroidView(
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        CookieManager.getInstance().setAcceptCookie(true)
-                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.mediaPlaybackRequiresUserGesture = false
-                        settings.allowFileAccess = false
-                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                        settings.userAgentString = StreamHeaderStore.DEFAULT_USER_AGENT
-                        settings.useWideViewPort = true
-                        settings.loadWithOverviewMode = true
+            key(webViewGeneration) {
+                AndroidView(
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            if (useSoftwareWebViewLayer) {
+                                setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                            }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true)
+                            }
+                            CookieManager.getInstance().setAcceptCookie(true)
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.mediaPlaybackRequiresUserGesture = false
+                            settings.allowFileAccess = false
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            settings.userAgentString = StreamHeaderStore.DEFAULT_USER_AGENT
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = true
+                            settings.setSupportZoom(true)
+                            settings.builtInZoomControls = true
+                            settings.displayZoomControls = false
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                settings.offscreenPreRaster = false
+                            }
 
-                        addJavascriptInterface(
-                            object {
-                                @JavascriptInterface
-                                fun onMediaSource(src: String?, pageTitle: String?, durationSec: Double) {
-                                    val cleanSrc = src?.trim().orEmpty()
-                                    if (cleanSrc.isEmpty()) return
-                                    // Never block on blob:/YouTube streams; only record direct http/https streams for optional Studio player
-                                    if (cleanSrc.startsWith("blob:", ignoreCase = true)) return
-                                    mainHandler.post {
-                                        val title = pageTitle?.trim().takeIf { !it.isNullOrBlank() } ?: currentPageTitle
-                                        if (StreamHeaderStore.isLikelyVideoStreamUrl(cleanSrc)) {
-                                            recordDetectedStream(cleanSrc, title, currentPageUrl, durationSec)
+                            addJavascriptInterface(
+                                object {
+                                    @JavascriptInterface
+                                    fun onMediaSource(src: String?, pageTitle: String?, durationSec: Double) {
+                                        val cleanSrc = src?.trim().orEmpty()
+                                        if (cleanSrc.isEmpty()) return
+                                        // Never block on blob:/YouTube streams; only record direct http/https streams for optional Studio player
+                                        if (cleanSrc.startsWith("blob:", ignoreCase = true)) return
+                                        mainHandler.post {
+                                            val title = pageTitle?.trim().takeIf { !it.isNullOrBlank() } ?: currentPageTitle
+                                            if (StreamHeaderStore.isLikelyVideoStreamUrl(cleanSrc)) {
+                                                recordDetectedStream(cleanSrc, title, currentPageUrl, durationSec)
+                                            }
                                         }
                                     }
+                                },
+                                "OsamaBrowser"
+                            )
+
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    loadProgress = newProgress
                                 }
-                            },
-                            "OsamaBrowser"
-                        )
 
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                loadProgress = newProgress
-                            }
-
-                            override fun onReceivedTitle(view: WebView?, title: String?) {
-                                if (!title.isNullOrBlank()) {
-                                    currentPageTitle = title
-                                }
-                            }
-                        }
-
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): Boolean {
-                                val reqUri = request?.url ?: return false
-                                val scheme = reqUri.scheme?.lowercase() ?: ""
-                                return scheme != "http" && scheme != "https"
-                            }
-
-                            override fun shouldInterceptRequest(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): WebResourceResponse? {
-                                val reqUrl = request?.url?.toString() ?: return null
-                                val accept = request.requestHeaders?.get("Accept")
-                                if (StreamHeaderStore.isLikelyVideoStreamUrl(reqUrl, accept)) {
-                                    mainHandler.post {
-                                        recordDetectedStream(reqUrl, currentPageTitle, currentPageUrl, 0.0)
+                                override fun onReceivedTitle(view: WebView?, title: String?) {
+                                    if (!title.isNullOrBlank()) {
+                                        currentPageTitle = title
                                     }
                                 }
-                                return null
                             }
 
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                super.onPageFinished(view, url)
-                                if (!url.isNullOrBlank()) {
-                                    currentPageUrl = url
-                                    urlInput = url
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): Boolean {
+                                    val reqUri = request?.url ?: return false
+                                    val scheme = reqUri.scheme?.lowercase() ?: ""
+                                    return scheme != "http" && scheme != "https"
                                 }
-                                canGoBack = view?.canGoBack() == true
-                                canGoForward = view?.canGoForward() == true
-                                view?.evaluateJavascript(VIDEO_DETECTOR_JS, null)
-                            }
-                        }
 
-                        webViewRef = this
-                        loadUrl(currentPageUrl)
+                                override fun shouldInterceptRequest(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): WebResourceResponse? {
+                                    val reqUrl = request?.url?.toString() ?: return null
+                                    val accept = request.requestHeaders?.get("Accept")
+                                    if (StreamHeaderStore.isLikelyVideoStreamUrl(reqUrl, accept) &&
+                                        seenInterceptedUrls.size < 256 &&
+                                        seenInterceptedUrls.add(reqUrl)
+                                    ) {
+                                        mainHandler.post {
+                                            recordDetectedStream(reqUrl, currentPageTitle, currentPageUrl, 0.0)
+                                        }
+                                    }
+                                    return null
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    if (!url.isNullOrBlank() && url != "about:blank") {
+                                        currentPageUrl = url
+                                        urlInput = url
+                                        consecutiveRendererCrashes = 0
+                                    }
+                                    canGoBack = view?.canGoBack() == true
+                                    canGoForward = view?.canGoForward() == true
+                                    if (url != "about:blank") {
+                                        view?.evaluateJavascript(VIDEO_DETECTOR_JS, null)
+                                    }
+                                }
+
+                                @Suppress("OVERRIDE_DEPRECATION")
+                                override fun onRenderProcessGone(
+                                    view: WebView?,
+                                    detail: RenderProcessGoneDetail?
+                                ): Boolean {
+                                    destroyWebViewSafely(view)
+                                    if (webViewRef === view) {
+                                        webViewRef = null
+                                    }
+                                    val nextCrashCount = consecutiveRendererCrashes + 1
+                                    consecutiveRendererCrashes = nextCrashCount
+                                    useSoftwareWebViewLayer = true
+                                    rendererRecoveryNotice = true
+                                    loadBlankOnNextCreate = nextCrashCount >= 2
+                                    seenInterceptedUrls.clear()
+                                    webViewGeneration++
+                                    return true
+                                }
+                            }
+
+                            webViewRef = this
+                            val startTarget = if (loadBlankOnNextCreate) "about:blank" else currentPageUrl
+                            loadUrl(startTarget)
+                        }
+                    },
+                    onRelease = { view ->
+                        destroyWebViewSafely(view)
+                        if (webViewRef === view) {
+                            webViewRef = null
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            if (rendererRecoveryNotice) {
+                Card(
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(10.dp)
+                        .testTag("browser_renderer_recovered_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = strings.browserRendererRecoveredMsg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = {
+                                rendererRecoveryNotice = false
+                                loadBlankOnNextCreate = false
+                                consecutiveRendererCrashes = 0
+                                webViewRef?.loadUrl(currentPageUrl)
+                            }
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                        IconButton(onClick = { rendererRecoveryNotice = false }) {
+                            Icon(Icons.Filled.Close, contentDescription = strings.cancel, modifier = Modifier.size(16.dp))
+                        }
                     }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
+                }
+            }
 
             // Top Overlay if positionTop == true
             val subStyle = preferences.subtitleStyle
@@ -811,6 +940,19 @@ private fun BrowserSubtitleOverlayBox(
             .padding(horizontal = 14.dp, vertical = 10.dp)
             .testTag("browser_live_subtitle_overlay")
     ) {
+        if (liveState.detectedSpeakerGender != null && liveState.isCapturing) {
+            val speakerLabel = if (liveState.detectedSpeakerGender == VoiceGender.FEMALE) {
+                "♀ ${strings.detectedSpeakerFemale}"
+            } else {
+                "♂ ${strings.detectedSpeakerMale}"
+            }
+            Text(
+                text = speakerLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.secondary,
+                modifier = Modifier.padding(bottom = 2.dp)
+            )
+        }
         if (liveState.translatedText.isNotBlank()) {
             val rtl = liveState.translatedText.any { Character.UnicodeBlock.of(it) == Character.UnicodeBlock.ARABIC }
             CompositionLocalProvider(
@@ -911,3 +1053,33 @@ private const val VIDEO_DETECTOR_JS = """
   setInterval(scanAll, 2500);
 })();
 """
+
+private fun isHeadlessNoRenderNodeEmulator(): Boolean {
+    val hasDrmNode = runCatching {
+        File("/dev/dri/renderD128").exists() || File("/dev/dri/card0").exists()
+    }.getOrDefault(false)
+    if (hasDrmNode) return false
+
+    val signature = listOf(
+        Build.FINGERPRINT,
+        Build.HARDWARE,
+        Build.PRODUCT,
+        Build.MODEL
+    ).joinToString(" ").lowercase()
+
+    return signature.contains("ranchu") ||
+        signature.contains("goldfish") ||
+        signature.contains("cuttlefish") ||
+        signature.contains("vsoc") ||
+        signature.contains("emulator") ||
+        signature.contains("sdk_gphone") ||
+        signature.contains("generic")
+}
+
+private fun destroyWebViewSafely(view: WebView?) {
+    if (view == null) return
+    runCatching { (view.parent as? ViewGroup)?.removeView(view) }
+    runCatching { view.stopLoading() }
+    runCatching { view.removeJavascriptInterface("OsamaBrowser") }
+    runCatching { view.destroy() }
+}

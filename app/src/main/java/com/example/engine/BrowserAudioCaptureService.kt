@@ -30,6 +30,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -46,6 +47,11 @@ enum class CaptureAudioMode {
     MICROPHONE
 }
 
+data class CapturedSpeechChunk(
+    val samples: FloatArray,
+    val capturedAtMs: Long = System.currentTimeMillis()
+)
+
 object BrowserAudioCaptureBus {
     private val busScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -58,8 +64,11 @@ object BrowserAudioCaptureBus {
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
-    private val _audioChunks = MutableSharedFlow<FloatArray>(extraBufferCapacity = 8)
-    val audioChunks: SharedFlow<FloatArray> = _audioChunks.asSharedFlow()
+    private val _audioChunks = MutableSharedFlow<CapturedSpeechChunk>(
+        extraBufferCapacity = 2,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    val audioChunks: SharedFlow<CapturedSpeechChunk> = _audioChunks.asSharedFlow()
 
     @Volatile
     var suppressCaptureForDubbing: Boolean = false
@@ -74,7 +83,7 @@ object BrowserAudioCaptureBus {
 
     fun emitChunk(samples: FloatArray) {
         if (samples.isNotEmpty()) {
-            _audioChunks.tryEmit(samples)
+            _audioChunks.tryEmit(CapturedSpeechChunk(samples, System.currentTimeMillis()))
         }
     }
 
@@ -147,10 +156,10 @@ object BrowserAudioCaptureBus {
 
     internal fun streamAudioRecordIntoBus(recorder: AudioRecord, keepRunning: () -> Boolean) {
         val sampleRate = 16000
-        val frameSize = 1600 // 100ms at 16kHz
+        val frameSize = 800 // 50ms at 16kHz for faster pause detection & lower latency
         val frameShorts = ShortArray(frameSize)
-        val maxSamples = sampleRate * 4 // 4 seconds max per chunk
-        val minSpeechFlushSamples = (sampleRate * 1.4f).toInt()
+        val maxSamples = (sampleRate * 2.4f).toInt() // 2.4s max chunk for near-instant live dubbing
+        val minSpeechFlushSamples = (sampleRate * 0.80f).toInt()
         val buffer = ArrayList<Float>(maxSamples)
         var speechFrameCount = 0
         var trailingSilenceFrames = 0
@@ -159,7 +168,7 @@ object BrowserAudioCaptureBus {
             val read = recorder.read(frameShorts, 0, frameSize)
             if (read <= 0) {
                 try {
-                    Thread.sleep(20)
+                    Thread.sleep(15)
                 } catch (_: InterruptedException) {
                     break
                 }
@@ -177,20 +186,21 @@ object BrowserAudioCaptureBus {
                 sumSq += f * f
             }
             val frameRms = sqrt(sumSq / read).toFloat()
-            if (frameRms >= 0.0032f) {
+            if (frameRms >= 0.0030f) {
                 speechFrameCount++
                 trailingSilenceFrames = 0
             } else {
                 trailingSilenceFrames++
             }
 
+            // Flush immediately after a 250ms natural pause once >= 0.80s of speech was captured
             val hitNaturalPause = buffer.size >= minSpeechFlushSamples &&
                 speechFrameCount >= 3 &&
-                trailingSilenceFrames >= 6
+                trailingSilenceFrames >= 5
 
             if (buffer.size >= maxSamples || hitNaturalPause) {
                 if (speechFrameCount >= 2) {
-                    emitChunk(AudioExtractorEngine.normalizeSpeechAudio(buffer.toFloatArray()))
+                    emitChunk(buffer.toFloatArray())
                 }
                 buffer.clear()
                 speechFrameCount = 0

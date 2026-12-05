@@ -3,9 +3,11 @@ package com.example
 import com.example.data.local.SubtitleSegmentEntity
 import com.example.engine.AudioExtractorEngine
 import com.example.engine.OfflineTranslationEngine
+import com.example.engine.SpeakerAudioAnalyzer
 import com.example.engine.SrtExporter
 import com.example.engine.StreamHeaderStore
 import com.example.engine.WhisperAsrEngine
+import com.example.model.AppPreferences
 import com.example.model.AppUiLanguage
 import com.example.model.ModelCatalog
 import com.example.model.SourceLanguage
@@ -14,6 +16,8 @@ import com.example.model.TargetLanguage
 import com.example.model.VoiceGender
 import com.example.model.WhisperTier
 import com.example.ui.strings.stringsFor
+import kotlin.math.PI
+import kotlin.math.sin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -140,5 +144,41 @@ class ExampleUnitTest {
         assertEquals("https://example.com/", loaded["Referer"])
         assertEquals("a=b", loaded["Cookie"])
         assertTrue(loaded.containsKey("User-Agent"))
+    }
+
+    @Test
+    fun speakerAudioAnalyzer_detectsMaleAndFemalePitchReliably() {
+        val sr = 16000
+        val maleWave = FloatArray(sr) { i ->
+            val t = i.toDouble() / sr
+            (0.28 * sin(2.0 * PI * 120.0 * t) + 0.14 * sin(2.0 * PI * 240.0 * t)).toFloat()
+        }
+        val femaleWave = FloatArray(sr) { i ->
+            val t = i.toDouble() / sr
+            (0.28 * sin(2.0 * PI * 220.0 * t) + 0.12 * sin(2.0 * PI * 440.0 * t)).toFloat()
+        }
+        val silentNoise = FloatArray(sr) { 0.001f }
+
+        assertEquals(VoiceGender.MALE, SpeakerAudioAnalyzer.detectSpeakerGender(maleWave, sr))
+        assertEquals(VoiceGender.FEMALE, SpeakerAudioAnalyzer.detectSpeakerGender(femaleWave, sr))
+        assertNull(SpeakerAudioAnalyzer.detectSpeakerGender(silentNoise, sr))
+    }
+
+    @Test
+    fun speakerAudioAnalyzer_attenuatesDcAndLowRumbleWithoutClipping() {
+        val sr = 16000
+        val noisySpeech = FloatArray(sr) { i ->
+            val t = i.toDouble() / sr
+            // Strong DC + 35 Hz rumble + normal 180 Hz speech component
+            (0.18 + 0.15 * sin(2.0 * PI * 35.0 * t) + 0.08 * sin(2.0 * PI * 180.0 * t)).toFloat()
+        }
+        val conditioned = SpeakerAudioAnalyzer.conditionSpeechForAsr(noisySpeech, sr, noiseSuppression = true)
+        val meanAfter = conditioned.average().toFloat()
+        assertTrue(kotlin.math.abs(meanAfter) < 0.03f)
+        assertTrue(conditioned.all { it in -0.96f..0.96f })
+
+        val prefs = AppPreferences()
+        assertTrue(prefs.autoSpeakerGender)
+        assertTrue(prefs.noiseSuppressionEnabled)
     }
 }

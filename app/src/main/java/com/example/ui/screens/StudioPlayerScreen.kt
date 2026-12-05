@@ -113,6 +113,8 @@ fun StudioPlayerScreen(
     onSourceLanguageChange: (SourceLanguage) -> Unit,
     onTargetLanguageChange: (TargetLanguage) -> Unit,
     onVoiceGenderChange: (VoiceGender) -> Unit,
+    onAutoSpeakerGenderChange: (Boolean) -> Unit,
+    onNoiseSuppressionChange: (Boolean) -> Unit,
     onDubbingEnabledChange: (Boolean) -> Unit,
     onAutoDuckingChange: (Boolean) -> Unit,
     onOriginalVolumeChange: (Float) -> Unit,
@@ -482,6 +484,40 @@ fun StudioPlayerScreen(
                             )
                         }
 
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = strings.autoSpeakerGenderLabel,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(
+                                checked = preferences.autoSpeakerGender,
+                                onCheckedChange = onAutoSpeakerGenderChange,
+                                modifier = Modifier.testTag("auto_speaker_gender_switch")
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = strings.noiseSuppressionLabel,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(
+                                checked = preferences.noiseSuppressionEnabled,
+                                onCheckedChange = onNoiseSuppressionChange,
+                                modifier = Modifier.testTag("noise_suppression_switch")
+                            )
+                        }
+
                         // Original Video Audio Slider
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
@@ -602,9 +638,14 @@ fun StudioPlayerScreen(
                             modifier = Modifier.padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            val genderBadge = when (seg.speakerGenderCode) {
+                                VoiceGender.FEMALE.code -> "  •  ♀"
+                                VoiceGender.MALE.code -> "  •  ♂"
+                                else -> ""
+                            }
                             Text(
                                 text = SrtExporter.formatSrtTime(seg.startMs).substringBefore(',') +
-                                    "  •  " + seg.detectedLangCode.uppercase(),
+                                    "  •  " + seg.detectedLangCode.uppercase() + genderBadge,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.secondary
                             )

@@ -105,7 +105,12 @@ data class UiStrings(
     val browserDubbingChip: String,
     val browserOpenInPlayerBtn: String,
     val browserSkipAdTip: String,
-    val browserQuickSitesLabel: String
+    val browserQuickSitesLabel: String,
+    val autoSpeakerGenderLabel: String,
+    val noiseSuppressionLabel: String,
+    val detectedSpeakerMale: String,
+    val detectedSpeakerFemale: String,
+    val browserRendererRecoveredMsg: String
 ) {
     fun sourceLabel(lang: SourceLanguage): String = when (lang) {
         SourceLanguage.AUTO -> autoDetect
@@ -243,7 +248,7 @@ fun stringsFor(lang: AppUiLanguage): UiStrings = when (lang) {
         targetTermHint = "الترجمة المطلوبة",
         addBtn = "إضافة",
         honestInfoTitle = "معلومات المحرك المحلي والشفافية",
-        honestInfoBody = "• يعمل بالكامل بدون مفاتيح API أو حسابات سحابية.\n• التعرف على الكلام: Sherpa-ONNX Whisper (يدعم حتى Turbo 538MB و Large-v3 1GB لأعلى دقة).\n• معالجة الصوت: FFmpegKit + MediaCodec مع موازنة مستوى الصوت تلقائياً.\n• الترجمة: حزم ML Kit المحلية + قاموس المصطلحات الحرة والشتائم.\n• الدبلجة: أصوات Piper VITS HD العصبية (عربي ذكر/أنثى، إنجليزي HD، روسي).",
+        honestInfoBody = "• يعمل بالكامل بدون مفاتيح API أو حسابات سحابية.\n• التعرف على الكلام: Sherpa-ONNX Whisper (يدعم حتى Turbo 538MB و Large-v3 1GB؛ ولأسرع دبلجة فورية بدون تأخير في يوتيوب يُنصح بـ Tiny أو Base أو Turbo).\n• معالجة الصوت: عزل الضوضاء المحيطية وترددات الضجيج + كشف نبرة المتحدث (رجل/امرأة) تلقائياً.\n• الترجمة: حزم ML Kit المحلية + قاموس المصطلحات الحرة والشتائم.\n• الدبلجة: أصوات Piper VITS HD العصبية مع تبديل فوري بين صوت الرجل والمرأة.",
         srtExportedMsg = "تم حفظ ملف الترجمة SRT بنجاح",
         invalidUrlMsg = "يرجى إدخال رابط يبدأ بـ http:// أو https://",
         whisperMissingAction = "نموذج Whisper غير مثبت — افتح تبويب النماذج لتنزيله",
@@ -258,11 +263,16 @@ fun stringsFor(lang: AppUiLanguage): UiStrings = when (lang) {
         browserIncognitoActiveBanner = "المتصفح الخفي مفعّل — بدون سجل أو ملفات ارتباط",
         browserLiveTranslateBtn = "ترجمة فورية هنا",
         browserStopTranslateBtn = "إيقاف الترجمة",
-        browserLiveListeningHint = "جاري الاستماع لصوت المتصفح وترجمة الفيلم مباشرة (يتجاهل الإعلانات ويعمل مع كل المواقع)...",
+        browserLiveListeningHint = "جاري الاستماع والدبلجة الفورية (يتجاهل الإعلانات ويعزل الضوضاء)...",
         browserDubbingChip = "دبلجة",
         browserOpenInPlayerBtn = "فتح في المشغل",
         browserSkipAdTip = "تخطَّ الإعلان داخل الصفحة أو شغّل «ترجمة فورية هنا» لترجمة الفيلم مباشرة",
-        browserQuickSitesLabel = "مواقع سريعة"
+        browserQuickSitesLabel = "مواقع سريعة",
+        autoSpeakerGenderLabel = "تبديل صوت الرجل/المرأة تلقائياً",
+        noiseSuppressionLabel = "تصفية الضوضاء والإزعاج المحيطي",
+        detectedSpeakerMale = "المتحدث: رجل",
+        detectedSpeakerFemale = "المتحدث: امرأة",
+        browserRendererRecoveredMsg = "تمت استعادة المتصفح تلقائياً — اختر موقعاً من الأعلى أو اضغط إعادة التحميل"
     ).apply { currentUiLang = AppUiLanguage.AR }
 
     AppUiLanguage.EN -> UiStrings(
@@ -346,7 +356,7 @@ fun stringsFor(lang: AppUiLanguage): UiStrings = when (lang) {
         targetTermHint = "Exact translation",
         addBtn = "Add",
         honestInfoTitle = "Offline Engine Architecture & Transparency",
-        honestInfoBody = "• Runs locally with zero API keys, accounts, or paid servers.\n• Speech Recognition: Sherpa-ONNX Whisper (up to Large-v3-Turbo & Large-v3).\n• Audio Processing: FFmpegKit + MediaCodec with automatic speech gain normalization.\n• Translation: ML Kit on-device packs + built-in raw slang & custom glossary.\n• Dubbing: Piper VITS HD neural voices + Android System TTS fallback.",
+        honestInfoBody = "• Runs locally with zero API keys, accounts, or paid servers.\n• Speech Recognition: Sherpa-ONNX Whisper (up to Large-v3; for zero-lag live YouTube dubbing, Tiny/Base/Turbo is fastest).\n• Audio Processing: High-pass ambient noise filter + real-time F0 male/female speaker pitch detection.\n• Translation: ML Kit on-device packs + built-in raw slang & custom glossary.\n• Dubbing: Piper VITS HD neural voices with instant cached male/female switching.",
         srtExportedMsg = "SRT subtitles exported successfully",
         invalidUrlMsg = "Please enter a URL starting with http:// or https://",
         whisperMissingAction = "Whisper model missing — open Models tab to download",
@@ -361,11 +371,16 @@ fun stringsFor(lang: AppUiLanguage): UiStrings = when (lang) {
         browserIncognitoActiveBanner = "Incognito active — no history or cookies saved",
         browserLiveTranslateBtn = "Live Translate",
         browserStopTranslateBtn = "Stop",
-        browserLiveListeningHint = "Translating live browser audio (works with YouTube, Incognito, and past pre-roll ads)...",
+        browserLiveListeningHint = "Translating & dubbing live audio with noise filtering (works with YouTube & Incognito)...",
         browserDubbingChip = "Dub",
         browserOpenInPlayerBtn = "Open Player",
         browserSkipAdTip = "Skip any page ad or keep Live Translate running to translate the movie",
-        browserQuickSitesLabel = "Quick Sites"
+        browserQuickSitesLabel = "Quick Sites",
+        autoSpeakerGenderLabel = "Auto Male/Female speaker voice",
+        noiseSuppressionLabel = "Background noise & crowd filter",
+        detectedSpeakerMale = "Speaker: Male",
+        detectedSpeakerFemale = "Speaker: Female",
+        browserRendererRecoveredMsg = "Browser recovered automatically — tap Reload or choose a site above"
     ).apply { currentUiLang = AppUiLanguage.EN }
 
     AppUiLanguage.RU -> UiStrings(
@@ -449,7 +464,7 @@ fun stringsFor(lang: AppUiLanguage): UiStrings = when (lang) {
         targetTermHint = "Точный перевод",
         addBtn = "Добавить",
         honestInfoTitle = "Архитектура и честные ограничения",
-        honestInfoBody = "• Работает локально без API-ключей и аккаунтов.\n• Речь: Sherpa-ONNX Whisper (до Large-v3-Turbo и Large-v3).\n• Аудио: FFmpegKit + MediaCodec с авто-нормализацией речи.\n• Перевод: ML Kit + встроенный словарь сленга/мата без цензуры.\n• Озвучка: Piper VITS HD + системный TTS.",
+        honestInfoBody = "• Работает локально без API-ключей и аккаунтов.\n• Речь: Sherpa-ONNX Whisper (для мгновенного дубляжа YouTube быстрее всего Tiny/Base/Turbo).\n• Аудио: фильтр фонового шума и автоопределение мужского/женского голоса по тону (F0).\n• Перевод: ML Kit + встроенный словарь сленга/мата без цензуры.\n• Озвучка: Piper VITS HD с мгновенным переключением голосов.",
         srtExportedMsg = "Субтитры SRT сохранены",
         invalidUrlMsg = "Введите URL, начинающийся с http:// или https://",
         whisperMissingAction = "Модель Whisper не установлена — скачайте во вкладке Модели",
@@ -464,10 +479,15 @@ fun stringsFor(lang: AppUiLanguage): UiStrings = when (lang) {
         browserIncognitoActiveBanner = "Режим инкогнито — история и cookies не сохраняются",
         browserLiveTranslateBtn = "Живой перевод",
         browserStopTranslateBtn = "Стоп",
-        browserLiveListeningHint = "Переводим звук браузера в реальном времени (работает на YouTube, в Инкогнито и после рекламы)...",
+        browserLiveListeningHint = "Живой перевод и дубляж с фильтрацией шума (YouTube, Инкогнито)...",
         browserDubbingChip = "Озвучка",
         browserOpenInPlayerBtn = "В плеер",
         browserSkipAdTip = "Пропустите рекламу на странице или включите «Живой перевод»",
-        browserQuickSitesLabel = "Быстрые сайты"
+        browserQuickSitesLabel = "Быстрые сайты",
+        autoSpeakerGenderLabel = "Автовыбор муж./жен. голоса",
+        noiseSuppressionLabel = "Фильтр фонового шума",
+        detectedSpeakerMale = "Голос: мужской",
+        detectedSpeakerFemale = "Голос: женский",
+        browserRendererRecoveredMsg = "Браузер восстановлен — нажмите «Обновить» или выберите сайт"
     ).apply { currentUiLang = AppUiLanguage.RU }
 }
